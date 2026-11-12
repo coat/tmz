@@ -42,7 +42,7 @@ pub fn build(b: *std.Build) void {
         run_test_steps.append(b.allocator, run_mod_tests) catch @panic("OOM");
         run_test_steps.append(b.allocator, run_tests) catch @panic("OOM");
 
-        const kcov_bin = b.findProgram(&.{"kcov"}, &.{}) catch "kcov";
+        const kcov_bin = b.findProgram(.{ .names = &.{"kcov"} }) orelse "kcov";
 
         const merge_step = std.Build.Step.Run.create(b, "merge coverage");
         merge_step.addArgs(&.{ kcov_bin, "--merge" });

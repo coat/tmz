@@ -51,7 +51,7 @@ pub fn jsonParseFromValue(allocator: Allocator, source: std.json.Value, options:
 
         .value = switch (property_type) {
             inline else => |tag| @unionInit(Value, @tagName(tag), try innerParseFromValue(
-                @typeInfo(Value).@"union".fields[@intFromEnum(tag)].type,
+                @typeInfo(Value).@"union".field_types[@backingInt(tag)],
                 allocator,
                 value,
                 options,
