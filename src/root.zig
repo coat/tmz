@@ -12,28 +12,27 @@ pub const Color = extern struct {
     b: u8 = 0,
 
     pub fn jsonParseFromValue(_: std.mem.Allocator, source: std.json.Value, _: std.json.ParseOptions) !@This() {
+        if (source != .string) return error.UnexpectedToken;
         return try parse(source.string);
     }
 
-    // parses a Hex-formatted color (#RRGGBB or #AARRGGBB) string and returns
-    // a Color. If no alpha channel value specified, defaults to 0
+    /// Parses a hex-formatted color (`#RRGGBB`, `#AARRGGBB`, `RRGGBB`, or
+    /// `AARRGGBB`). When alpha is omitted it defaults to `0xff` (opaque).
     pub fn parse(color_str: []const u8) !Color {
-        if (color_str.len > 9 or color_str.len < 6) return error.UnexpectedToken;
-        // buffer for the color_string stripped of '#'
-        var hex_color: [8]u8 = @splat(0);
-        // buffer for actual bytes parsed
-        var color: [4]u8 = @splat(0);
-
-        _ = std.mem.replace(u8, color_str, "#", "", &hex_color);
-        // Handle strings with no alpha color defined
-        if (color_str.len < 8) {
-            // use same buffers for 32-bit color, but just use 6 bytes ascii and
-            // 3 bytes for actual values
-            _ = std.fmt.hexToBytes(color[1..4], hex_color[0..6]) catch return error.UnexpectedToken;
-        } else {
-            _ = std.fmt.hexToBytes(&color, &hex_color) catch return error.UnexpectedToken;
-        }
-        return std.mem.bytesToValue(Color, &color);
+        const hex = if (color_str.len > 0 and color_str[0] == '#') color_str[1..] else color_str;
+        return switch (hex.len) {
+            6 => blk: {
+                var rgb: [3]u8 = undefined;
+                _ = std.fmt.hexToBytes(&rgb, hex) catch return error.UnexpectedToken;
+                break :blk .{ .a = 0xff, .r = rgb[0], .g = rgb[1], .b = rgb[2] };
+            },
+            8 => blk: {
+                var argb: [4]u8 = undefined;
+                _ = std.fmt.hexToBytes(&argb, hex) catch return error.UnexpectedToken;
+                break :blk .{ .a = argb[0], .r = argb[1], .g = argb[2], .b = argb[3] };
+            },
+            else => error.UnexpectedToken,
+        };
     }
 };
 
@@ -50,7 +49,7 @@ test "Color is parsed from string" {
 
     const no_alpha_color = "#bbaadd";
     const expected_no_alpha_color: Color = .{
-        .a = 0,
+        .a = 0xff,
         .r = 0xbb,
         .g = 0xaa,
         .b = 0xdd,
@@ -69,6 +68,9 @@ test "Color is parsed from string" {
     try std.testing.expectEqual(expected_weird_color, try Color.parse(weird_color));
 
     try std.testing.expectError(error.UnexpectedToken, Color.parse("##bbaabbee"));
+    try std.testing.expectError(error.UnexpectedToken, Color.parse("#11#22#33"));
+    try std.testing.expectError(error.UnexpectedToken, Color.parse("#12345"));
+    try std.testing.expectError(error.UnexpectedToken, Color.jsonParseFromValue(std.testing.allocator, .{ .integer = 0 }, .{}));
 }
 
 pub const layer = @import("layer.zig");
