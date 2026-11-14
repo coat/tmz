@@ -24,7 +24,7 @@ jobs:
       - run: nix develop -c zig env
 
       - name: Run tests
-        run: nix develop -c zig build test -Dtarget=-Dtarget=x86_64-linux --summary all
+        run: nix develop -c zig build test -Dtarget=x86_64-linux --summary all
 
   coverage:
     runs-on: nixos
