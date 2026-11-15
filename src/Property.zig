@@ -4,10 +4,10 @@ property_type: ?[]const u8 = null,
 type: Type = .string,
 value: Value,
 
-const Type = enum { string, int, float, bool, color, file };
-const Value = union(enum) {
+pub const Type = enum { string, int, float, bool, color, file };
+pub const Value = union(enum) {
     string: []const u8,
-    int: u32,
+    int: i64,
     float: f32,
     bool: bool,
     color: Color,
@@ -15,6 +15,12 @@ const Value = union(enum) {
 };
 
 pub fn fromJson(allocator: Allocator, property: Property) !Property {
+    const name = try allocator.dupe(u8, property.name);
+    errdefer allocator.free(name);
+
+    const property_type = if (property.property_type) |pt| try allocator.dupe(u8, pt) else null;
+    errdefer if (property_type) |pt| allocator.free(pt);
+
     const value: Value = switch (property.value) {
         .string => .{ .string = try allocator.dupe(u8, property.value.string) },
         .file => .{ .file = try allocator.dupe(u8, property.value.file) },
@@ -22,8 +28,8 @@ pub fn fromJson(allocator: Allocator, property: Property) !Property {
     };
 
     return .{
-        .name = try allocator.dupe(u8, property.name),
-        .property_type = if (property.property_type) |pt| try allocator.dupe(u8, pt) else null,
+        .name = name,
+        .property_type = property_type,
         .type = property.type,
         .value = value,
     };
@@ -32,20 +38,27 @@ pub fn fromJson(allocator: Allocator, property: Property) !Property {
 pub fn deinit(self: *Property, allocator: Allocator) void {
     allocator.free(self.name);
     if (self.property_type) |pt| allocator.free(pt);
-    switch (self.type) {
-        .string => allocator.free(self.value.string),
-        .file => allocator.free(self.value.file),
+    switch (self.value) {
+        .string => |s| allocator.free(s),
+        .file => |f| allocator.free(f),
         else => {},
     }
 }
 
 pub fn jsonParseFromValue(allocator: Allocator, source: std.json.Value, options: ParseOptions) !Property {
-    const property_type = try innerParseFromValue(Type, allocator, source.object.get("type").?, options);
+    if (source != .object) return error.UnexpectedToken;
+    const obj = source.object;
 
-    const value = source.object.get("value") orelse return error.UnexpectedToken;
+    const property_type: Type = if (obj.get("type")) |t|
+        try innerParseFromValue(Type, allocator, t, options)
+    else
+        .string;
+
+    const name_val = obj.get("name") orelse return error.MissingField;
+    const value = obj.get("value") orelse return error.MissingField;
     return .{
-        .name = try innerParseFromValue([]const u8, allocator, source.object.get("name").?, options),
-        .property_type = if (source.object.get("propertytype")) |s| try innerParseFromValue([]const u8, allocator, s, options) else null,
+        .name = try innerParseFromValue([]const u8, allocator, name_val, options),
+        .property_type = if (obj.get("propertytype")) |s| try innerParseFromValue([]const u8, allocator, s, options) else null,
 
         .type = property_type,
 

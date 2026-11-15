@@ -49,6 +49,31 @@ test "Property is parsed correctly" {
     try expectEqualStrings("splashscreen.png", file_prop.value.file);
 }
 
+test "Property supports negative ints and defaults omitted type to string" {
+    const allocator = std.testing.allocator;
+    const json =
+        \\[
+        \\  {"name": "offset", "type": "int", "value": -42},
+        \\  {"name": "label", "value": "defaulted"}
+        \\]
+    ;
+
+    const parsed_value = try std.json.parseFromSlice(std.json.Value, allocator, json, .{});
+    defer parsed_value.deinit();
+    const managed = try std.json.parseFromValue([]Property, allocator, parsed_value.value, .{});
+    defer managed.deinit();
+
+    var offset = try Property.fromJson(allocator, managed.value[0]);
+    defer offset.deinit(allocator);
+    try expectEqual(.int, offset.type);
+    try expectEqual(-42, offset.value.int);
+
+    var label = try Property.fromJson(allocator, managed.value[1]);
+    defer label.deinit(allocator);
+    try expectEqual(.string, label.type);
+    try expectEqualStrings("defaulted", label.value.string);
+}
+
 const tmz = @import("tmz");
 const Property = tmz.Property;
 const Color = tmz.Color;
