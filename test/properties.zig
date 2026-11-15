@@ -36,7 +36,7 @@ test "Property is parsed correctly" {
     const color_prop = properties.items[3];
     try expectEqualStrings("bg", color_prop.name);
     try expectEqual(.color, color_prop.type);
-    try expectEqual(Color{ .a = 0xff, .r = 0xa0, .g = 0xb0, .b = 0xc0 }, color_prop.value.color);
+    try expectEqual(Color{ .a = 0xff, .r = 0xa0, .g = 0xb0, .b = 0xc0 }, color_prop.value.color.?);
 
     const bool_prop = properties.items[4];
     try expectEqualStrings("fullscreen", bool_prop.name);
@@ -72,6 +72,55 @@ test "Property supports negative ints and defaults omitted type to string" {
     defer label.deinit(allocator);
     try expectEqual(.string, label.type);
     try expectEqualStrings("defaulted", label.value.string);
+}
+
+test "Property supports object, nested class, and empty color" {
+    const allocator = std.testing.allocator;
+    const json =
+        \\[
+        \\  {"name": "target", "type": "object", "value": 42},
+        \\  {"name": "empty_tint", "type": "color", "value": ""},
+        \\  {
+        \\    "name": "stats",
+        \\    "propertytype": "Stats",
+        \\    "type": "class",
+        \\    "value": {
+        \\      "hp": 100,
+        \\      "speed": 2.5,
+        \\      "title": "boss",
+        \\      "active": true,
+        \\      "nested": {"tier": 3}
+        \\    }
+        \\  }
+        \\]
+    ;
+
+    const parsed_value = try std.json.parseFromSlice(std.json.Value, allocator, json, .{});
+    defer parsed_value.deinit();
+    const managed = try std.json.parseFromValue([]Property, allocator, parsed_value.value, .{});
+    defer managed.deinit();
+
+    var target = try Property.fromJson(allocator, managed.value[0]);
+    defer target.deinit(allocator);
+    try expectEqual(.object, target.type);
+    try expectEqual(@as(u32, 42), target.value.object);
+
+    var empty_tint = try Property.fromJson(allocator, managed.value[1]);
+    defer empty_tint.deinit(allocator);
+    try expectEqual(.color, empty_tint.type);
+    try expectEqual(@as(?Color, null), empty_tint.value.color);
+
+    var stats = try Property.fromJson(allocator, managed.value[2]);
+    defer stats.deinit(allocator);
+    try expectEqual(.class, stats.type);
+    try expectEqualStrings("Stats", stats.property_type.?);
+    try expectEqual(@as(i64, 100), stats.value.class.get("hp").?.value.int);
+    try expectEqual(@as(f32, 2.5), stats.value.class.get("speed").?.value.float);
+    try expectEqualStrings("boss", stats.value.class.get("title").?.value.string);
+    try expectEqual(true, stats.value.class.get("active").?.value.bool);
+    const nested = stats.value.class.get("nested").?;
+    try expectEqual(.class, nested.type);
+    try expectEqual(@as(i64, 3), nested.value.class.get("tier").?.value.int);
 }
 
 const tmz = @import("tmz");
