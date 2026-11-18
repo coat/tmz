@@ -4,6 +4,12 @@ tile_width: u32,
 tile_height: u32,
 infinite: bool,
 orientation: Orientation,
+render_order: RenderOrder = .@"right-down",
+stagger_axis: ?StaggerAxis = null,
+stagger_index: ?StaggerIndex = null,
+hex_side_length: ?u32 = null,
+parallax_origin_x: f32 = 0,
+parallax_origin_y: f32 = 0,
 
 layers: []Layer,
 properties: std.StringHashMapUnmanaged(Property),
@@ -13,15 +19,24 @@ background_color: ?Color = null,
 class: ?[]const u8,
 
 pub const Orientation = enum { orthogonal, isometric, staggered, hexagonal };
+pub const RenderOrder = enum { @"right-down", @"right-up", @"left-down", @"left-up" };
+pub const StaggerAxis = enum { x, y };
+pub const StaggerIndex = enum { odd, even };
 
 /// Associates a map-local `first_gid` with a tileset so tilesets themselves
 /// stay independent of any single map and can be shared later.
 pub const TilesetRef = struct {
     first_gid: u32,
+    source: ?[]const u8 = null,
     tileset: Tileset,
 
     pub fn deinit(self: *TilesetRef, allocator: Allocator) void {
+        if (self.source) |s| allocator.free(s);
         self.tileset.deinit(allocator);
+    }
+
+    fn lessThan(_: void, a: TilesetRef, b: TilesetRef) bool {
+        return a.first_gid < b.first_gid;
     }
 };
 
@@ -41,8 +56,14 @@ pub fn initFromSlice(io: Io, dir: Io.Dir, alloc: Allocator, json: []const u8) !M
         .tile_height = json_map.tileheight,
         .infinite = json_map.infinite,
         .orientation = json_map.orientation,
+        .render_order = json_map.renderorder orelse .@"right-down",
+        .stagger_axis = json_map.staggeraxis,
+        .stagger_index = json_map.staggerindex,
+        .hex_side_length = json_map.hexsidelength,
+        .parallax_origin_x = json_map.parallaxoriginx orelse 0,
+        .parallax_origin_y = json_map.parallaxoriginy orelse 0,
 
-        .background_color = if (json_map.backgroundcolor) |color| color else null,
+        .background_color = json_map.backgroundcolor,
         .class = if (json_map.class) |c| try alloc.dupe(u8, c) else null,
         .tilesets = &.{},
         .layers = &.{},
@@ -58,12 +79,17 @@ pub fn initFromSlice(io: Io, dir: Io.Dir, alloc: Allocator, json: []const u8) !M
             alloc.free(tilesets);
         }
         for (json_tilesets, 0..) |json_tileset, i| {
+            const source = if (json_tileset.source) |s| try alloc.dupe(u8, s) else null;
+            errdefer if (source) |s| alloc.free(s);
+
             tilesets[i] = .{
                 .first_gid = json_tileset.firstgid orelse 1,
+                .source = source,
                 .tileset = try Tileset.fromJson(io, dir, alloc, json_tileset),
             };
             initialized += 1;
         }
+        std.mem.sort(TilesetRef, tilesets, {}, TilesetRef.lessThan);
         map.tilesets = tilesets;
     }
 
@@ -135,10 +161,12 @@ pub const TileResult = struct {
     tile: *const Tile,
     tileset: *const Tileset,
     first_gid: u32,
+    flags: Flags,
 };
 
 pub fn getTile(self: *const Map, gid: u32) ?TileResult {
-    const raw_gid: u32 = Gid.fromInt(gid).gid;
+    const decoded = Gid.fromInt(gid);
+    const raw_gid: u32 = decoded.gid;
     if (raw_gid == 0) return null;
 
     var i = self.tilesets.len;
@@ -147,7 +175,12 @@ pub fn getTile(self: *const Map, gid: u32) ?TileResult {
         const ref = &self.tilesets[i];
         if (ref.first_gid <= raw_gid) {
             const tile = ref.tileset.tiles.getPtr(raw_gid - ref.first_gid) orelse return null;
-            return .{ .tile = tile, .tileset = &ref.tileset, .first_gid = ref.first_gid };
+            return .{
+                .tile = tile,
+                .tileset = &ref.tileset,
+                .first_gid = ref.first_gid,
+                .flags = decoded.flags,
+            };
         }
     }
     return null;
@@ -233,12 +266,12 @@ fn findLayersByClassInLayers(layers: []const Layer, allocator: Allocator, class:
     }
 }
 
-pub fn pixelWidth(self: *const Map) u32 {
-    return self.width * self.tile_width;
+pub fn pixelWidth(self: *const Map) u64 {
+    return @as(u64, self.width) * @as(u64, self.tile_width);
 }
 
-pub fn pixelHeight(self: *const Map) u32 {
-    return self.height * self.tile_height;
+pub fn pixelHeight(self: *const Map) u64 {
+    return @as(u64, self.height) * @as(u64, self.tile_height);
 }
 
 /// https://doc.mapeditor.org/en/stable/reference/json-map-format/#map
@@ -246,19 +279,12 @@ const JsonMap = struct {
     /// Hex-formatted color (#RRGGBB or #AARRGGBB)
     backgroundcolor: ?tmz.Color = null,
     class: ?[]const u8 = null,
-    /// The compression level to use for tile layer data (defaults to -1, which means to use the algorithm default)
-    // TODO: actually support this?
-    compressionlevel: i32 = -1,
     /// Number of tile rows
     height: u32,
     /// Length of the side of a hex tile in pixels (hexagonal maps only)
     hexsidelength: ?u32 = null,
-    infinite: bool,
+    infinite: bool = false,
     layers: ?[]Layer.JsonLayer = null,
-    /// Auto-increments for each layer
-    nextlayerid: u32,
-    /// Auto-increments for each placed object
-    // next_object_id: u32,
     orientation: Orientation,
     parallaxoriginx: ?f32 = 0,
     parallaxoriginy: ?f32 = 0,
@@ -269,19 +295,13 @@ const JsonMap = struct {
     staggeraxis: ?StaggerAxis = null,
     /// staggered / hexagonal maps only
     staggerindex: ?StaggerIndex = null,
-    tiledversion: []const u8,
     /// Map grid height
     tileheight: u32,
     tilesets: ?[]Tileset.JsonTileset = null,
     /// Map grid width
     tilewidth: u32,
-    version: []const u8,
     /// Number of tile columns
     width: u32,
-
-    pub const RenderOrder = enum { @"right-down", @"right-up", @"left-down", @"left-up" };
-    pub const StaggerAxis = enum { x, y };
-    pub const StaggerIndex = enum { odd, even };
 };
 
 pub const Gid = packed struct(u32) {
@@ -316,5 +336,4 @@ const Property = tmz.Property;
 
 const std = @import("std");
 const Io = std.Io;
-const innerParseFromValue = std.json.innerParseFromValue;
 const Allocator = std.mem.Allocator;
