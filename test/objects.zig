@@ -32,6 +32,46 @@ test "object template: instance overrides template fields and properties" {
     try expectEqual(2, obj.properties.size);
 }
 
+test "point object and omitted optional fields" {
+    const allocator = std.testing.allocator;
+    const json =
+        \\{"id": 7, "point": true, "x": 12.5, "y": 24.0}
+    ;
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, json, .{});
+    defer parsed.deinit();
+    const managed = try std.json.parseFromValue(tmz.Object.JsonObject, allocator, parsed.value, .{});
+    defer managed.deinit();
+
+    var obj = try tmz.Object.fromJson(std.testing.io, allocator, managed.value);
+    defer obj.deinit(allocator);
+
+    try expectEqual(.point, obj.type);
+    try expectEqual(7, obj.id);
+    try expectEqualStrings("", obj.name);
+    try expectEqual(0.0, obj.width);
+    try expectEqual(0.0, obj.height);
+    try expectEqual(0.0, obj.rotation);
+    try expectEqual(true, obj.visible);
+    try expectEqual(12.5, obj.x);
+    try expectEqual(24.0, obj.y);
+}
+
+test "object with ellipse: false is treated as rectangle" {
+    const allocator = std.testing.allocator;
+    const json =
+        \\{"id": 8, "ellipse": false}
+    ;
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, json, .{});
+    defer parsed.deinit();
+    const managed = try std.json.parseFromValue(tmz.Object.JsonObject, allocator, parsed.value, .{});
+    defer managed.deinit();
+
+    var obj = try tmz.Object.fromJson(std.testing.io, allocator, managed.value);
+    defer obj.deinit(allocator);
+
+    try expectEqual(.rectangle, obj.type);
+}
+
 const tmz = @import("tmz");
 const Map = tmz.Map;
 const changeTestDir = @import("tests.zig").changeTestDir;
