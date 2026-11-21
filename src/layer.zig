@@ -3,6 +3,15 @@ pub const Layer = struct {
     name: []const u8,
     content: LayerContent,
     visible: bool,
+    opacity: f32 = 1,
+    offset_x: f32 = 0,
+    offset_y: f32 = 0,
+    parallax_x: f32 = 1,
+    parallax_y: f32 = 1,
+    tint_color: ?Color = null,
+    start_x: ?i32 = null,
+    start_y: ?i32 = null,
+    locked: bool = false,
     class: ?[]const u8 = null,
     properties: std.StringHashMapUnmanaged(Property),
 
@@ -13,7 +22,7 @@ pub const Layer = struct {
         std.json.ParseFromValueError ||
         std.base64.Error ||
         Io.Reader.StreamError ||
-        error{ MissingField, DataSizeMismatch, Overflow, StreamTooLong, EndOfStream };
+        error{ MissingField, DataSizeMismatch, Overflow, StreamTooLong, EndOfStream, SourceRecursionLimit };
 
     pub fn fromJson(io: Io, dir: Io.Dir, allocator: Allocator, json_layer: JsonLayer) LoadError!Layer {
         var properties: std.StringHashMapUnmanaged(Property) = .empty;
@@ -48,6 +57,15 @@ pub const Layer = struct {
             .id = json_layer.id,
             .name = name,
             .visible = json_layer.visible,
+            .opacity = json_layer.opacity,
+            .offset_x = json_layer.offsetx,
+            .offset_y = json_layer.offsety,
+            .parallax_x = json_layer.parallaxx,
+            .parallax_y = json_layer.parallaxy,
+            .tint_color = json_layer.tintcolor,
+            .start_x = json_layer.startx,
+            .start_y = json_layer.starty,
+            .locked = json_layer.locked,
             .content = content,
             .properties = properties,
         };
@@ -65,16 +83,16 @@ pub const Layer = struct {
         self.properties.deinit(allocator);
     }
 
-    /// https://doc.mapeditor.org/en/stable/reference/jsonk-map-format/#layer
+    /// https://doc.mapeditor.org/en/stable/reference/json-map-format/#layer
     pub const JsonLayer = struct {
         /// `tilelayer` only.
         chunks: ?[]Chunk.JsonChunk = null,
         class: ?[]const u8 = null,
         /// `tilelayer` only.
         compression: ?Compression = null,
-        /// Array of unsigned int (GIDs)
+        /// Array of unsigned int (GIDs) or base64-encoded data.
         /// `tilelayer` only.
-        layer_data: ?[]u32 = null,
+        layer_data: ?EncodedData = null,
         /// `objectgroup` only.
         draw_order: ?DrawOrder = .topdown,
         /// `tilelayer` only.
@@ -123,7 +141,7 @@ pub const Layer = struct {
         /// Vertical layer offset in tiles. Always 0.
         y: i32 = 0,
 
-        pub const DrawOrder = enum { topdown, index };
+        pub const DrawOrder = ObjectGroup.DrawOrder;
         pub const Encoding = enum { csv, base64 };
         pub const Type = enum { tilelayer, objectgroup, imagelayer, group };
 
@@ -166,22 +184,21 @@ pub const Layer = struct {
 
             if (layer.type == .tilelayer) {
                 if (obj.get("data")) |data| {
-                    if (layer.encoding == .csv) {
-                        layer.layer_data = try innerParseFromValue([]u32, allocator, data, options);
-                    } else {
-                        const base64_data = try innerParseFromValue([]const u8, allocator, data, options);
-                        const layer_size = std.math.mul(usize, layer.width orelse 0, layer.height orelse 0) catch
-                            return error.Overflow;
-
-                        layer.layer_data = parseBase64Data(allocator, base64_data, layer_size, layer.compression orelse .none) catch
-                            return error.UnexpectedToken;
-                    }
+                    layer.layer_data = switch (layer.encoding orelse .csv) {
+                        .csv => .{ .csv = try innerParseFromValue([]u32, allocator, data, options) },
+                        .base64 => .{ .base64 = try innerParseFromValue([]const u8, allocator, data, options) },
+                    };
                 }
             }
 
             return layer;
         }
     };
+};
+
+pub const EncodedData = union(Layer.JsonLayer.Encoding) {
+    csv: []u32,
+    base64: []const u8,
 };
 
 pub const Compression = enum {
@@ -192,14 +209,11 @@ pub const Compression = enum {
 
     pub fn jsonParseFromValue(_: Allocator, source: Value, _: ParseOptions) !@This() {
         return switch (source) {
-            .string, .number_string => |value| cmp: {
-                if (value.len == 0) {
-                    break :cmp .none;
-                } else {
-                    break :cmp std.meta.stringToEnum(Compression, value) orelse .none;
-                }
-            },
-            else => .none,
+            .string => |value| if (value.len == 0)
+                .none
+            else
+                std.meta.stringToEnum(Compression, value) orelse return error.InvalidEnumTag,
+            else => return error.UnexpectedToken,
         };
     }
 };
@@ -207,12 +221,25 @@ pub const Compression = enum {
 pub const TileLayer = struct {
     data: []u32,
     chunks: ?[]Chunk = null,
+    width: ?u32 = null,
+    height: ?u32 = null,
 
     pub fn fromJson(allocator: Allocator, json_layer: Layer.JsonLayer) !TileLayer {
-        const data: []u32 = if (json_layer.layer_data) |json_data|
-            try allocator.dupe(u32, json_data)
-        else
-            &.{};
+        const data: []u32 = if (json_layer.layer_data) |layer_data| switch (layer_data) {
+            .csv => |csv| blk: {
+                if (json_layer.width != null and json_layer.height != null) {
+                    const expected_len = try std.math.mul(usize, json_layer.width.?, json_layer.height.?);
+                    if (csv.len != expected_len) return error.DataSizeMismatch;
+                }
+                break :blk try allocator.dupe(u32, csv);
+            },
+            .base64 => |b64| blk: {
+                const w = json_layer.width orelse return error.MissingField;
+                const h = json_layer.height orelse return error.MissingField;
+                const layer_size = try std.math.mul(usize, w, h);
+                break :blk try parseBase64Data(allocator, b64, layer_size, json_layer.compression orelse .none);
+            },
+        } else &.{};
         errdefer if (data.len > 0) allocator.free(data);
 
         var chunks: ?[]Chunk = null;
@@ -232,6 +259,8 @@ pub const TileLayer = struct {
         return .{
             .data = data,
             .chunks = chunks,
+            .width = json_layer.width,
+            .height = json_layer.height,
         };
     }
 
@@ -248,9 +277,22 @@ pub const TileLayer = struct {
 
 pub const ObjectGroup = struct {
     objects: []Object,
+    draw_order: DrawOrder = .topdown,
+
+    pub const DrawOrder = enum { topdown, index };
 
     pub fn fromJson(io: Io, dir: Io.Dir, allocator: Allocator, json_layer: Layer.JsonLayer) Layer.LoadError!ObjectGroup {
-        const json_objects = json_layer.objects orelse return .{ .objects = &.{} };
+        return fromObjects(io, dir, allocator, json_layer.objects, json_layer.draw_order orelse .topdown);
+    }
+
+    pub fn fromObjects(
+        io: Io,
+        dir: Io.Dir,
+        allocator: Allocator,
+        maybe_objects: ?[]Object.JsonObject,
+        draw_order: DrawOrder,
+    ) Layer.LoadError!ObjectGroup {
+        const json_objects = maybe_objects orelse return .{ .objects = &.{}, .draw_order = draw_order };
         const objects = try allocator.alloc(Object, json_objects.len);
         var initialized: usize = 0;
         errdefer {
@@ -262,7 +304,7 @@ pub const ObjectGroup = struct {
             initialized += 1;
         }
 
-        return .{ .objects = objects };
+        return .{ .objects = objects, .draw_order = draw_order };
     }
 
     pub fn deinit(self: *ObjectGroup, allocator: Allocator) void {
@@ -300,7 +342,7 @@ pub const ImageLayer = struct {
 
     pub fn fromJson(allocator: Allocator, json_layer: Layer.JsonLayer) !ImageLayer {
         return .{
-            .image = try allocator.dupe(u8, json_layer.image orelse return error.MissingField),
+            .image = try allocator.dupe(u8, json_layer.image orelse ""),
             .repeat_x = json_layer.repeatx orelse false,
             .repeat_y = json_layer.repeaty orelse false,
             .transparent_color = json_layer.transparentcolor,
@@ -380,11 +422,6 @@ pub const Chunk = struct {
         x: i32,
         y: i32,
 
-        const EncodedData = union(Layer.JsonLayer.Encoding) {
-            csv: []u32,
-            base64: []const u8,
-        };
-
         pub fn jsonParseFromValue(allocator: Allocator, source: Value, options: ParseOptions) !@This() {
             if (source != .object) return error.UnexpectedToken;
             const obj = source.object;
@@ -407,24 +444,14 @@ pub const Chunk = struct {
     };
 
     pub fn fromJson(allocator: Allocator, json_chunk: JsonChunk, compression: Compression) !Chunk {
-        var arena_state = std.heap.ArenaAllocator.init(allocator);
-        defer arena_state.deinit();
-        const arena = arena_state.allocator();
-
-        const data: []u32 = try allocator.dupe(
-            u32,
-            set_data: {
-                switch (json_chunk.data) {
-                    .csv => break :set_data json_chunk.data.csv,
-                    .base64 => {
-                        const chunk_size = try std.math.mul(usize, json_chunk.width, json_chunk.height);
-                        const base64_data = try parseBase64Data(arena, json_chunk.data.base64, chunk_size, compression);
-
-                        break :set_data base64_data;
-                    },
-                }
+        const chunk_size = try std.math.mul(usize, json_chunk.width, json_chunk.height);
+        const data: []u32 = switch (json_chunk.data) {
+            .csv => |csv| blk: {
+                if (csv.len != chunk_size) return error.DataSizeMismatch;
+                break :blk try allocator.dupe(u32, csv);
             },
-        );
+            .base64 => |b64| try parseBase64Data(allocator, b64, chunk_size, compression),
+        };
 
         return .{
             .x = json_chunk.x,
@@ -443,20 +470,28 @@ pub const Chunk = struct {
 
 // Decode base64 data (and optionally decompress) into a slice of u32 Global Tile Ids allocated on the heap, caller owns slice
 fn parseBase64Data(allocator: Allocator, base64_data: []const u8, size: usize, compression: Compression) ![]u32 {
+    const stride = @sizeOf(u32);
+    const expected_bytes = try std.math.mul(usize, size, stride);
+    if (expected_bytes == std.math.maxInt(usize)) return error.Overflow;
+
     const decoded_size = try base64_decoder.calcSizeForSlice(base64_data);
+    if (compression == .none and decoded_size != expected_bytes)
+        return error.DataSizeMismatch;
+
     const base64_decoded = try allocator.alloc(u8, decoded_size);
     defer allocator.free(base64_decoded);
 
     try base64_decoder.decode(base64_decoded, base64_data);
 
     const decoded = if (compression != .none)
-        try decompress(allocator, base64_decoded, compression)
+        decompress(allocator, base64_decoded, compression, expected_bytes) catch |err| switch (err) {
+            error.StreamTooLong => return error.DataSizeMismatch,
+            else => |e| return e,
+        }
     else
         base64_decoded;
     defer if (compression != .none) allocator.free(decoded);
 
-    const stride = @sizeOf(u32);
-    const expected_bytes = try std.math.mul(usize, size, stride);
     if (expected_bytes != decoded.len)
         return error.DataSizeMismatch;
 
@@ -470,30 +505,26 @@ fn parseBase64Data(allocator: Allocator, base64_data: []const u8, size: usize, c
     return data;
 }
 
-fn decompress(allocator: Allocator, compressed: []const u8, compression: Compression) ![]u8 {
-    var out: std.Io.Writer.Allocating = .init(allocator);
-    errdefer out.deinit();
-
+fn decompress(allocator: Allocator, compressed: []const u8, compression: Compression, max_bytes: usize) ![]u8 {
     var compressed_reader: std.Io.Reader = .fixed(compressed);
+    const limit: Io.Limit = .limited(max_bytes);
 
-    switch (compression) {
-        .gzip, .zlib => {
+    return switch (compression) {
+        .gzip, .zlib => blk: {
             const format: std.compress.flate.Container = switch (compression) {
                 .gzip => .gzip,
                 .zlib => .zlib,
                 else => unreachable,
             };
             var decompresser: std.compress.flate.Decompress = .init(&compressed_reader, format, &.{});
-            _ = try decompresser.reader.streamRemaining(&out.writer);
+            break :blk try decompresser.reader.allocRemaining(allocator, limit);
         },
-        .zstd => {
+        .zstd => blk: {
             var decompresser: std.compress.zstd.Decompress = .init(&compressed_reader, &.{}, .{});
-            _ = try decompresser.reader.streamRemaining(&out.writer);
+            break :blk try decompresser.reader.allocRemaining(allocator, limit);
         },
         .none => unreachable,
-    }
-
-    return try out.toOwnedSlice();
+    };
 }
 
 const tmz = @import("root.zig");

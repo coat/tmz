@@ -431,6 +431,7 @@ test "Map.initFromSlice handles allocation failures cleanly" {
     };
 
     try std.testing.checkAllAllocationFailures(std.testing.allocator, Check.run, .{ test_dir, @embedFile("map.tmj") });
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Check.run, .{ test_dir, @embedFile("map-base64-zlib.tmj") });
 }
 
 const tmz = @import("tmz");
