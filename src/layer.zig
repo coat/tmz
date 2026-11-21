@@ -8,20 +8,38 @@ pub const Layer = struct {
 
     pub fn fromJson(io: Io, allocator: Allocator, json_layer: JsonLayer) !Layer {
         var properties: std.StringHashMapUnmanaged(Property) = .empty;
+        errdefer {
+            var it = properties.valueIterator();
+            while (it.next()) |prop| prop.deinit(allocator);
+            properties.deinit(allocator);
+        }
 
         if (json_layer.properties) |props| {
             for (props) |property| {
-                const prop = try Property.fromJson(allocator, property);
+                var prop = try Property.fromJson(allocator, property);
+                errdefer prop.deinit(allocator);
+                if (properties.fetchRemove(prop.name)) |old| {
+                    var old_prop = old.value;
+                    old_prop.deinit(allocator);
+                }
                 try properties.put(allocator, prop.name, prop);
             }
         }
 
+        const class = if (json_layer.class) |c| try allocator.dupe(u8, c) else null;
+        errdefer if (class) |c| allocator.free(c);
+
+        const name = try allocator.dupe(u8, json_layer.name);
+        errdefer allocator.free(name);
+
+        const content = try LayerContent.fromJson(io, allocator, json_layer);
+
         return .{
-            .class = if (json_layer.class) |class| try allocator.dupe(u8, class) else null,
+            .class = class,
             .id = json_layer.id,
-            .name = try allocator.dupe(u8, json_layer.name),
+            .name = name,
             .visible = json_layer.visible,
-            .content = try LayerContent.fromJson(io, allocator, json_layer),
+            .content = content,
             .properties = properties,
         };
     }
@@ -101,46 +119,50 @@ pub const Layer = struct {
         pub const Type = enum { tilelayer, objectgroup, imagelayer, group };
 
         pub fn jsonParseFromValue(allocator: Allocator, source: Value, options: ParseOptions) !JsonLayer {
-            var layer: JsonLayer = .{
-                .class = if (source.object.get("class")) |class| try innerParseFromValue([]const u8, allocator, class, options) else null,
-                .compression = if (source.object.get("compression")) |compression| try innerParseFromValue(Compression, allocator, compression, options) else null,
-                .chunks = if (source.object.get("chunks")) |chunks| try innerParseFromValue([]Chunk.JsonChunk, allocator, chunks, options) else null,
-                .layer_data = if (source.object.get("layerdata")) |layerdata| try innerParseFromValue([]u32, allocator, layerdata, options) else null,
-                .draw_order = if (source.object.get("draworder")) |draworder| try innerParseFromValue(DrawOrder, allocator, draworder, options) else .topdown,
-                .encoding = if (source.object.get("encoding")) |encoding| try innerParseFromValue(Encoding, allocator, encoding, options) else .csv,
-                .height = if (source.object.get("height")) |height| try innerParseFromValue(u32, allocator, height, options) else null,
+            if (source != .object) return error.UnexpectedToken;
+            const obj = source.object;
 
-                .id = try innerParseFromValue(u32, allocator, source.object.get("id").?, options),
-                .image = if (source.object.get("image")) |image| try innerParseFromValue([]const u8, allocator, image, options) else null,
-                .layers = if (source.object.get("layers")) |layers| try innerParseFromValue([]JsonLayer, allocator, layers, options) else null,
-                .locked = if (source.object.get("locked")) |locked| try innerParseFromValue(bool, allocator, locked, options) else false,
-                .name = try innerParseFromValue([]const u8, allocator, source.object.get("name").?, options),
-                .objects = if (source.object.get("objects")) |objects| try innerParseFromValue([]Object.JsonObject, allocator, objects, options) else null,
-                .offsetx = if (source.object.get("offsetx")) |offsetx| try innerParseFromValue(f32, allocator, offsetx, options) else 0,
-                .offsety = if (source.object.get("offsety")) |offsety| try innerParseFromValue(f32, allocator, offsety, options) else 0,
-                .opacity = try innerParseFromValue(f32, allocator, source.object.get("opacity").?, options),
-                .parallaxx = if (source.object.get("parallaxx")) |parallaxx| try innerParseFromValue(f32, allocator, parallaxx, options) else 1,
-                .parallaxy = if (source.object.get("parallaxy")) |parallaxy| try innerParseFromValue(f32, allocator, parallaxy, options) else 1,
-                .properties = if (source.object.get("properties")) |properties| try innerParseFromValue([]Property, allocator, properties, options) else null,
-                .repeatx = if (source.object.get("repeatx")) |repeatx| try innerParseFromValue(bool, allocator, repeatx, options) else null,
-                .startx = if (source.object.get("startx")) |startx| try innerParseFromValue(i32, allocator, startx, options) else null,
-                .starty = if (source.object.get("starty")) |starty| try innerParseFromValue(i32, allocator, starty, options) else null,
-                .tintcolor = if (source.object.get("tintcolor")) |tintcolor| try innerParseFromValue(Color, allocator, tintcolor, options) else null,
-                .transparentcolor = if (source.object.get("transparentcolor")) |transparentcolor| try innerParseFromValue(Color, allocator, transparentcolor, options) else null,
-                .type = try innerParseFromValue(Type, allocator, source.object.get("type").?, options),
-                .visible = try innerParseFromValue(bool, allocator, source.object.get("visible").?, options),
-                .width = if (source.object.get("width")) |width| try innerParseFromValue(u32, allocator, width, options) else null,
-                .x = if (source.object.get("x")) |x| try innerParseFromValue(i32, allocator, x, options) else 0,
-                .y = if (source.object.get("y")) |y| try innerParseFromValue(i32, allocator, y, options) else 0,
+            var layer: JsonLayer = .{
+                .class = if (obj.get("class")) |class| try innerParseFromValue([]const u8, allocator, class, options) else null,
+                .compression = if (obj.get("compression")) |compression| try innerParseFromValue(Compression, allocator, compression, options) else null,
+                .chunks = if (obj.get("chunks")) |chunks| try innerParseFromValue([]Chunk.JsonChunk, allocator, chunks, options) else null,
+                .draw_order = if (obj.get("draworder")) |draworder| try innerParseFromValue(DrawOrder, allocator, draworder, options) else .topdown,
+                .encoding = if (obj.get("encoding")) |encoding| try innerParseFromValue(Encoding, allocator, encoding, options) else .csv,
+                .height = if (obj.get("height")) |height| try innerParseFromValue(u32, allocator, height, options) else null,
+
+                .id = try innerParseFromValue(u32, allocator, obj.get("id") orelse return error.MissingField, options),
+                .image = if (obj.get("image")) |image| try innerParseFromValue([]const u8, allocator, image, options) else null,
+                .layers = if (obj.get("layers")) |layers| try innerParseFromValue([]JsonLayer, allocator, layers, options) else null,
+                .locked = if (obj.get("locked")) |locked| try innerParseFromValue(bool, allocator, locked, options) else false,
+                .name = if (obj.get("name")) |name| try innerParseFromValue([]const u8, allocator, name, options) else "",
+                .objects = if (obj.get("objects")) |objects| try innerParseFromValue([]Object.JsonObject, allocator, objects, options) else null,
+                .offsetx = if (obj.get("offsetx")) |offsetx| try innerParseFromValue(f32, allocator, offsetx, options) else 0,
+                .offsety = if (obj.get("offsety")) |offsety| try innerParseFromValue(f32, allocator, offsety, options) else 0,
+                .opacity = if (obj.get("opacity")) |opacity| try innerParseFromValue(f32, allocator, opacity, options) else 1,
+                .parallaxx = if (obj.get("parallaxx")) |parallaxx| try innerParseFromValue(f32, allocator, parallaxx, options) else 1,
+                .parallaxy = if (obj.get("parallaxy")) |parallaxy| try innerParseFromValue(f32, allocator, parallaxy, options) else 1,
+                .properties = if (obj.get("properties")) |properties| try innerParseFromValue([]Property, allocator, properties, options) else null,
+                .repeatx = if (obj.get("repeatx")) |repeatx| try innerParseFromValue(bool, allocator, repeatx, options) else null,
+                .repeaty = if (obj.get("repeaty")) |repeaty| try innerParseFromValue(bool, allocator, repeaty, options) else null,
+                .startx = if (obj.get("startx")) |startx| try innerParseFromValue(i32, allocator, startx, options) else null,
+                .starty = if (obj.get("starty")) |starty| try innerParseFromValue(i32, allocator, starty, options) else null,
+                .tintcolor = if (obj.get("tintcolor")) |tintcolor| try innerParseFromValue(Color, allocator, tintcolor, options) else null,
+                .transparentcolor = if (obj.get("transparentcolor")) |transparentcolor| try innerParseFromValue(Color, allocator, transparentcolor, options) else null,
+                .type = try innerParseFromValue(Type, allocator, obj.get("type") orelse return error.MissingField, options),
+                .visible = if (obj.get("visible")) |visible| try innerParseFromValue(bool, allocator, visible, options) else true,
+                .width = if (obj.get("width")) |width| try innerParseFromValue(u32, allocator, width, options) else null,
+                .x = if (obj.get("x")) |x| try innerParseFromValue(i32, allocator, x, options) else 0,
+                .y = if (obj.get("y")) |y| try innerParseFromValue(i32, allocator, y, options) else 0,
             };
 
             if (layer.type == .tilelayer) {
-                if (source.object.get("data")) |data| {
+                if (obj.get("data")) |data| {
                     if (layer.encoding == .csv) {
                         layer.layer_data = try innerParseFromValue([]u32, allocator, data, options);
                     } else {
                         const base64_data = try innerParseFromValue([]const u8, allocator, data, options);
-                        const layer_size: usize = (layer.width orelse 0) * (layer.height orelse 0);
+                        const layer_size = std.math.mul(usize, layer.width orelse 0, layer.height orelse 0) catch
+                            return error.Overflow;
 
                         layer.layer_data = parseBase64Data(allocator, base64_data, layer_size, layer.compression orelse .none) catch
                             return error.UnexpectedToken;
@@ -181,14 +203,22 @@ pub const TileLayer = struct {
         var layer: TileLayer = .{
             .data = .empty,
         };
+        errdefer layer.deinit(allocator);
         if (json_layer.layer_data) |json_data| {
             try layer.data.insertSlice(allocator, 0, json_data);
         }
         if (json_layer.chunks) |json_chunks| {
-            layer.chunks = try allocator.alloc(Chunk, json_chunks.len);
-            for (json_chunks, 0..) |json_chunk, i| {
-                layer.chunks.?[i] = try Chunk.fromJson(allocator, json_chunk, json_layer.compression orelse .none);
+            const chunks = try allocator.alloc(Chunk, json_chunks.len);
+            var initialized: usize = 0;
+            errdefer {
+                for (chunks[0..initialized]) |*chunk| chunk.deinit(allocator);
+                allocator.free(chunks);
             }
+            for (json_chunks, 0..) |json_chunk, i| {
+                chunks[i] = try Chunk.fromJson(allocator, json_chunk, json_layer.compression orelse .none);
+                initialized += 1;
+            }
+            layer.chunks = chunks;
         }
         return layer;
     }
@@ -211,9 +241,11 @@ pub const ObjectGroup = struct {
         var object_group: ObjectGroup = .{
             .objects = .empty,
         };
+        errdefer object_group.deinit(allocator);
         if (json_layer.objects) |json_objects| {
             for (json_objects) |json_object| {
-                const object = try Object.fromJson(io, allocator, json_object);
+                var object = try Object.fromJson(io, allocator, json_object);
+                errdefer object.deinit(allocator);
                 try object_group.objects.append(allocator, object);
             }
         }
@@ -273,9 +305,19 @@ pub const Group = struct {
 
     pub fn fromJson(io: Io, allocator: Allocator, json_layer: Layer.JsonLayer) anyerror!Group {
         var layers: std.StringHashMapUnmanaged(Layer) = .empty;
+        errdefer {
+            var it = layers.valueIterator();
+            while (it.next()) |l| l.deinit(allocator);
+            layers.deinit(allocator);
+        }
         if (json_layer.layers) |json_layers| {
             for (json_layers) |sub_layer| {
-                const l = try Layer.fromJson(io, allocator, sub_layer);
+                var l = try Layer.fromJson(io, allocator, sub_layer);
+                errdefer l.deinit(allocator);
+                if (layers.fetchRemove(l.name)) |old| {
+                    var old_layer = old.value;
+                    old_layer.deinit(allocator);
+                }
                 try layers.put(allocator, l.name, l);
             }
         }
@@ -339,23 +381,23 @@ pub const Chunk = struct {
         };
 
         pub fn jsonParseFromValue(allocator: Allocator, source: Value, options: ParseOptions) !@This() {
-            var chunk: JsonChunk = .{
-                .height = try innerParseFromValue(u32, allocator, source.object.get("height").?, options),
-                .width = try innerParseFromValue(u32, allocator, source.object.get("width").?, options),
-                .x = try innerParseFromValue(i32, allocator, source.object.get("x").?, options),
-                .y = try innerParseFromValue(i32, allocator, source.object.get("y").?, options),
-                .data = undefined,
+            if (source != .object) return error.UnexpectedToken;
+            const obj = source.object;
+
+            const raw_data = obj.get("data") orelse return error.MissingField;
+            const data: EncodedData = switch (raw_data) {
+                .array => .{ .csv = try innerParseFromValue([]u32, allocator, raw_data, options) },
+                .string => .{ .base64 = try innerParseFromValue([]const u8, allocator, raw_data, options) },
+                else => return error.UnexpectedToken,
             };
 
-            if (source.object.get("data")) |data| {
-                if (data == .array) {
-                    chunk.data = .{ .csv = try innerParseFromValue([]u32, allocator, data, options) };
-                }
-                if (data == .string) {
-                    chunk.data = .{ .base64 = try innerParseFromValue([]const u8, allocator, data, options) };
-                }
-            }
-            return chunk;
+            return .{
+                .height = try innerParseFromValue(u32, allocator, obj.get("height") orelse return error.MissingField, options),
+                .width = try innerParseFromValue(u32, allocator, obj.get("width") orelse return error.MissingField, options),
+                .x = try innerParseFromValue(i32, allocator, obj.get("x") orelse return error.MissingField, options),
+                .y = try innerParseFromValue(i32, allocator, obj.get("y") orelse return error.MissingField, options),
+                .data = data,
+            };
         }
     };
 
@@ -370,7 +412,8 @@ pub const Chunk = struct {
                 switch (json_chunk.data) {
                     .csv => break :set_data json_chunk.data.csv,
                     .base64 => {
-                        const base64_data = try parseBase64Data(arena, json_chunk.data.base64, json_chunk.width * json_chunk.height, compression);
+                        const chunk_size = try std.math.mul(usize, json_chunk.width, json_chunk.height);
+                        const base64_data = try parseBase64Data(arena, json_chunk.data.base64, chunk_size, compression);
 
                         break :set_data base64_data;
                     },
@@ -408,7 +451,8 @@ fn parseBase64Data(allocator: Allocator, base64_data: []const u8, size: usize, c
     defer if (compression != .none) allocator.free(decoded);
 
     const stride = @sizeOf(u32);
-    if (size * stride != decoded.len)
+    const expected_bytes = try std.math.mul(usize, size, stride);
+    if (expected_bytes != decoded.len)
         return error.DataSizeMismatch;
 
     const data = try allocator.alloc(u32, size);

@@ -25,6 +25,7 @@ test "object layer" {
 
     const text_obj = object_group.objects.items[0];
     try expectEqual(.text, text_obj.type);
+    try expectEqualStrings("Hello World", text_obj.text.?.text);
     const obj_prop = text_obj.properties.get("obj_prop").?;
     try expectEqualStrings("obj_value", obj_prop.value.string);
 
@@ -36,9 +37,11 @@ test "object layer" {
 
     const polygon_obj = object_group.objects.items[3];
     try expectEqual(.polygon, polygon_obj.type);
+    try expectEqual(3, polygon_obj.polygon.?.len);
 
     const polyline_obj = object_group.objects.items[4];
     try expectEqual(.polyline, polyline_obj.type);
+    try expectEqual(2, polyline_obj.polyline.?.len);
 
     const by_class = object_group.getByClass("hello").?;
     try expectEqual(1, by_class.id);
@@ -71,6 +74,46 @@ test "Compression parses empty string as none" {
     const source: std.json.Value = .{ .string = "" };
     const compression = try Compression.jsonParseFromValue(std.testing.allocator, source, .{});
     try expectEqual(.none, compression);
+}
+
+test "JsonLayer parses repeaty and rejects missing required fields" {
+    const allocator = std.testing.allocator;
+
+    const repeat_json =
+        \\{"id": 1, "name": "bg", "type": "imagelayer", "image": "bg.png", "repeatx": true, "repeaty": true}
+    ;
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, repeat_json, .{});
+    defer parsed.deinit();
+    const managed = try std.json.parseFromValue(Layer.JsonLayer, allocator, parsed.value, .{});
+    defer managed.deinit();
+
+    try expectEqual(true, managed.value.repeatx);
+    try expectEqual(true, managed.value.repeaty);
+    try expectEqual(1.0, managed.value.opacity);
+    try expectEqual(true, managed.value.visible);
+
+    const missing_id_json =
+        \\{"name": "bad", "type": "tilelayer"}
+    ;
+    const bad_parsed = try std.json.parseFromSlice(std.json.Value, allocator, missing_id_json, .{});
+    defer bad_parsed.deinit();
+    try std.testing.expectError(
+        error.MissingField,
+        std.json.parseFromValue(Layer.JsonLayer, allocator, bad_parsed.value, .{}),
+    );
+}
+
+test "JsonChunk rejects missing data" {
+    const allocator = std.testing.allocator;
+    const bad_chunk =
+        \\{"x": 0, "y": 0, "width": 2, "height": 2}
+    ;
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, bad_chunk, .{});
+    defer parsed.deinit();
+    try std.testing.expectError(
+        error.MissingField,
+        std.json.parseFromValue(tmz.layer.Chunk.JsonChunk, allocator, parsed.value, .{}),
+    );
 }
 
 const tmz = @import("tmz");
