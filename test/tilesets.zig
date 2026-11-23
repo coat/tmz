@@ -63,6 +63,22 @@ fn tilesetTests(tileset: Tileset) !void {
     try expectEqual(50, prop.value.int);
 }
 
+test "image collection tileset with columns == 0 preserves tile dimensions" {
+    try changeTestDir();
+
+    const allocator = std.testing.allocator;
+    var tileset = try Tileset.initFromFile(std.testing.io, allocator, "images_tileset.tsj");
+    defer tileset.deinit(allocator);
+
+    try expectEqual(0, tileset.columns);
+    try expectEqual(1, tileset.tiles.size);
+    const tile = tileset.tiles.get(0).?;
+    try expectEqual(0, tile.x);
+    try expectEqual(0, tile.y);
+    try expectEqual(16, tile.width);
+    try expectEqual(16, tile.height);
+}
+
 const tmz = @import("tmz");
 const Tileset = tmz.Tileset;
 

@@ -52,50 +52,60 @@ pub const Tileset = struct {
             .tiles = .empty,
             .properties = .empty,
         };
+        errdefer tileset.deinit(allocator);
 
         if (json_tileset.tiles) |json_tiles| {
             for (json_tiles) |json_tile| {
-                const tile = try Tile.fromJson(allocator, json_tile, tileset);
+                var tile = try Tile.fromJson(allocator, json_tile, tileset);
+                errdefer tile.deinit(allocator);
+                if (tileset.tiles.fetchRemove(tile.id)) |old| {
+                    var old_tile = old.value;
+                    old_tile.deinit(allocator);
+                }
                 try tileset.tiles.put(allocator, tile.id, tile);
             }
         }
 
-        var x: u32 = 0;
-        var y: u32 = 0;
-        var tile_id: u32 = 0;
+        // Only spritesheet tilesets have a column grid - image collections set columns = 0.
+        if (tileset.columns > 0) {
+            var x: u32 = 0;
+            var y: u32 = 0;
+            var tile_id: u32 = 0;
 
-        while (tile_id < tileset.tilecount) : (tile_id += 1) {
-            const tile_x = x * (tileset.tile_width + json_tileset.spacing) + json_tileset.margin;
-            const tile_y = y * (tileset.tile_height + json_tileset.spacing) + json_tileset.margin;
+            while (tile_id < tileset.tilecount) : (tile_id += 1) {
+                const tile_x = x * (tileset.tile_width + json_tileset.spacing) + json_tileset.margin;
+                const tile_y = y * (tileset.tile_height + json_tileset.spacing) + json_tileset.margin;
 
-            var tile: Tile = fetch_or_create: {
                 if (tileset.tiles.getPtr(tile_id)) |t| {
-                    t.*.x = tile_x;
-                    t.*.y = tile_y;
-                    break :fetch_or_create t.*;
+                    t.x = tile_x;
+                    t.y = tile_y;
                 } else {
-                    break :fetch_or_create .{
+                    try tileset.tiles.put(allocator, tile_id, .{
                         .id = tile_id,
                         .x = tile_x,
                         .y = tile_y,
-                    };
+                        .width = tileset.tile_width,
+                        .height = tileset.tile_height,
+                    });
                 }
-            };
-            tile.width = tileset.tile_width;
-            tile.height = tileset.tile_height;
-            try tileset.tiles.put(allocator, tile_id, tile);
 
-            if (x >= @as(i64, @intCast(tileset.columns)) - 1) {
-                y += 1;
-                x = 0;
-            } else {
-                x += 1;
+                if (x + 1 >= tileset.columns) {
+                    y += 1;
+                    x = 0;
+                } else {
+                    x += 1;
+                }
             }
         }
 
         if (json_tileset.properties) |properties| {
             for (properties) |property| {
-                const prop = try Property.fromJson(allocator, property);
+                var prop = try Property.fromJson(allocator, property);
+                errdefer prop.deinit(allocator);
+                if (tileset.properties.fetchRemove(prop.name)) |old| {
+                    var old_prop = old.value;
+                    old_prop.deinit(allocator);
+                }
                 try tileset.properties.put(allocator, prop.name, prop);
             }
         }
@@ -153,7 +163,7 @@ pub const Tileset = struct {
 };
 
 pub const Tile = struct {
-    id: u32 = 1,
+    id: u32 = 0,
     x: u32 = 0,
     y: u32 = 0,
     width: u32 = 0,
@@ -183,13 +193,6 @@ pub const Tile = struct {
     pub fn deinit(self: *Tile, allocator: Allocator) void {
         if (self.animation) |animation| allocator.free(animation);
     }
-
-    pub fn jsonParseFromValue(allocator: Allocator, source: std.json.Value, options: std.json.ParseOptions) !Tile {
-        return .{
-            .id = try innerParseFromValue(u32, allocator, source.object.get("id").?, options),
-            .animation = if (source.object.get("animation")) |animation| try innerParseFromValue([]const Frame, allocator, animation, options) else null,
-        };
-    }
 };
 
 pub const Frame = struct {
@@ -202,4 +205,3 @@ const Property = @import("Property.zig");
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
-const innerParseFromValue = std.json.innerParseFromValue;
