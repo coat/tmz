@@ -37,24 +37,36 @@ pub fn initFromSlice(io: Io, alloc: Allocator, json: []const u8) !Map {
         .layers = .empty,
         .properties = .empty,
     };
+    errdefer map.deinit(alloc);
 
     if (json_map.tilesets) |json_tilesets| {
         for (json_tilesets) |json_tileset| {
-            const tileset = try Tileset.fromJson(io, alloc, json_tileset);
+            var tileset = try Tileset.fromJson(io, alloc, json_tileset);
+            errdefer tileset.deinit(alloc);
             try map.tilesets.append(alloc, tileset);
         }
     }
 
     if (json_map.layers) |json_layers| {
         for (json_layers) |json_layer| {
-            const layer = try Layer.fromJson(io, alloc, json_layer);
+            var layer = try Layer.fromJson(io, alloc, json_layer);
+            errdefer layer.deinit(alloc);
+            if (map.layers.fetchRemove(layer.name)) |old| {
+                var old_layer = old.value;
+                old_layer.deinit(alloc);
+            }
             try map.layers.put(alloc, layer.name, layer);
         }
     }
 
     if (json_map.properties) |properties| {
         for (properties) |property| {
-            const prop = try Property.fromJson(alloc, property);
+            var prop = try Property.fromJson(alloc, property);
+            errdefer prop.deinit(alloc);
+            if (map.properties.fetchRemove(prop.name)) |old| {
+                var old_prop = old.value;
+                old_prop.deinit(alloc);
+            }
             try map.properties.put(alloc, prop.name, prop);
         }
     }
@@ -106,68 +118,102 @@ pub const TileResult = struct {
 };
 
 pub fn getTile(self: Map, gid: u32) ?TileResult {
-    if (gid == 0) return null;
+    const raw_gid: u32 = Gid.fromInt(gid).gid;
+    if (raw_gid == 0) return null;
 
     var i = self.tilesets.items.len;
     while (i > 0) {
         i -= 1;
         const tileset = self.tilesets.items[i];
-        if (tileset.first_gid <= gid) {
-            const tile = tileset.tiles.get(gid - tileset.first_gid) orelse return null;
+        if (tileset.first_gid <= raw_gid) {
+            const tile = tileset.tiles.get(raw_gid - tileset.first_gid) orelse return null;
             return .{ .tile = tile, .tileset = tileset };
         }
     }
     return null;
 }
 
-/// Finds first object
+/// Finds first object by class, searching recursively through group layers.
 pub fn findObjectByClass(self: Map, class: []const u8) ?Object {
-    var layer_it = self.layers.valueIterator();
+    return findObjectByClassInLayers(self.layers, class);
+}
+
+fn findObjectByClassInLayers(layers: std.StringHashMapUnmanaged(Layer), class: []const u8) ?Object {
+    var layer_it = layers.valueIterator();
     while (layer_it.next()) |layer| {
-        if (layer.content == .object_group) {
-            if (layer.content.object_group.getByClass(class)) |object| {
-                return object;
-            }
+        switch (layer.content) {
+            .object_group => |og| if (og.getByClass(class)) |object| return object,
+            .group => |group| if (findObjectByClassInLayers(group.layers, class)) |object| return object,
+            else => {},
         }
     }
     return null;
 }
 
-/// Finds first object by name
+/// Finds first object by name, searching recursively through group layers.
 pub fn findObject(self: Map, name: []const u8) ?Object {
-    var it = self.layers.valueIterator();
+    return findObjectInLayers(self.layers, name);
+}
+
+fn findObjectInLayers(layers: std.StringHashMapUnmanaged(Layer), name: []const u8) ?Object {
+    var it = layers.valueIterator();
     while (it.next()) |layer| {
-        if (layer.content == .object_group) {
-            if (layer.content.object_group.get(name)) |object| {
-                return object;
-            }
+        switch (layer.content) {
+            .object_group => |og| if (og.get(name)) |object| return object,
+            .group => |group| if (findObjectInLayers(group.layers, name)) |object| return object,
+            else => {},
         }
     }
     return null;
 }
 
-/// Finds first layer by name
+/// Finds first layer by name, searching recursively through group layers.
 pub fn findLayer(self: Map, name: []const u8) ?Layer {
-    return self.layers.get(name);
+    return findLayerInLayers(self.layers, name);
 }
 
-/// Finds first layer by class
+fn findLayerInLayers(layers: std.StringHashMapUnmanaged(Layer), name: []const u8) ?Layer {
+    if (layers.get(name)) |layer| return layer;
+    var it = layers.valueIterator();
+    while (it.next()) |layer| {
+        if (layer.content == .group) {
+            if (findLayerInLayers(layer.content.group.layers, name)) |found| return found;
+        }
+    }
+    return null;
+}
+
+/// Finds first layer by class, searching recursively through group layers.
 pub fn findLayerByClass(self: Map, class: []const u8) ?Layer {
-    var it = self.layers.valueIterator();
+    return findLayerByClassInLayers(self.layers, class);
+}
+
+fn findLayerByClassInLayers(layers: std.StringHashMapUnmanaged(Layer), class: []const u8) ?Layer {
+    var it = layers.valueIterator();
     while (it.next()) |layer| {
         if (layer.class) |layer_class| {
             if (std.mem.eql(u8, class, layer_class)) return layer.*;
         }
+        if (layer.content == .group) {
+            if (findLayerByClassInLayers(layer.content.group.layers, class)) |found| return found;
+        }
     }
     return null;
 }
 
-/// Finds all layers by class, appending them to the provided list
+/// Finds all layers by class, searching recursively through group layers and appending matches to `out`.
 pub fn findLayersByClass(self: Map, allocator: Allocator, class: []const u8, out: *std.ArrayList(Layer)) !void {
-    var it = self.layers.valueIterator();
+    try findLayersByClassInLayers(self.layers, allocator, class, out);
+}
+
+fn findLayersByClassInLayers(layers: std.StringHashMapUnmanaged(Layer), allocator: Allocator, class: []const u8, out: *std.ArrayList(Layer)) !void {
+    var it = layers.valueIterator();
     while (it.next()) |layer| {
         if (layer.class) |layer_class| {
             if (std.mem.eql(u8, class, layer_class)) try out.append(allocator, layer.*);
+        }
+        if (layer.content == .group) {
+            try findLayersByClassInLayers(layer.content.group.layers, allocator, class, out);
         }
     }
 }
@@ -187,7 +233,7 @@ const JsonMap = struct {
     class: ?[]const u8 = null,
     /// The compression level to use for tile layer data (defaults to -1, which means to use the algorithm default)
     // TODO: actually support this?
-    compression_level: i32 = -1,
+    compressionlevel: i32 = -1,
     /// Number of tile rows
     height: u32,
     /// Length of the side of a hex tile in pixels (hexagonal maps only)
@@ -224,8 +270,10 @@ const JsonMap = struct {
 };
 
 pub const Gid = packed struct(u32) {
-    flags: Flags,
+    // Packed structs lay fields out LSB → MSB, so the 28-bit ID comes before
+    // Tiled's 4 high flip/rotation flag bits.
     gid: u28,
+    flags: Flags,
 
     pub fn fromInt(item: u32) Gid {
         return @bitCast(item);
@@ -233,17 +281,12 @@ pub const Gid = packed struct(u32) {
 };
 
 pub const Flags = packed struct(u4) {
-    flipped_horizontally: bool,
-    flipped_vertically: bool,
-    flipped_diagonally: bool,
-    rotated_120: bool,
+    rotated_120: bool = false,
+    flipped_diagonally: bool = false,
+    flipped_vertically: bool = false,
+    flipped_horizontally: bool = false,
 
-    pub const clear: Flags = .{
-        .flipped_horizontally = false,
-        .flipped_vertically = false,
-        .flipped_diagonally = false,
-        .rotated_120 = false,
-    };
+    pub const clear: Flags = .{};
 };
 
 const Map = @This();

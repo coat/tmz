@@ -253,12 +253,60 @@ test "findLayersByClass" {
     try expectEqual(0, no_results.items.len);
 }
 
+test "Gid decodes Tiled high flip/rotation flag bits" {
+    const h = Map.Gid.fromInt(0x8000_0005);
+    try expectEqual(5, h.gid);
+    try expectEqual(true, h.flags.flipped_horizontally);
+    try expectEqual(false, h.flags.flipped_vertically);
+    try expectEqual(false, h.flags.flipped_diagonally);
+    try expectEqual(false, h.flags.rotated_120);
+
+    const v = Map.Gid.fromInt(0x4000_0002);
+    try expectEqual(2, v.gid);
+    try expectEqual(true, v.flags.flipped_vertically);
+
+    const d = Map.Gid.fromInt(0x2000_0003);
+    try expectEqual(3, d.gid);
+    try expectEqual(true, d.flags.flipped_diagonally);
+
+    const r = Map.Gid.fromInt(0x1000_0004);
+    try expectEqual(4, r.gid);
+    try expectEqual(true, r.flags.rotated_120);
+}
+
+test "getTile strips flip and rotation flags" {
+    try changeTestDir();
+
+    const allocator = std.testing.allocator;
+    var map = try Map.initFromSlice(std.testing.io, allocator, @embedFile("map.tmj"));
+    defer map.deinit(allocator);
+
+    const flagged_gid: u32 = 2 | 0x8000_0000 | 0x4000_0000;
+    const result = map.getTile(flagged_gid).?;
+    try expectEqual(1, result.tile.id);
+    try expectEqual(1, result.tileset.first_gid);
+
+    // Flags with zero tile ID should still return null.
+    try expectEqual(null, map.getTile(0x8000_0000));
+}
+
+test "findLayer searches nested group layers" {
+    try changeTestDir();
+
+    const allocator = std.testing.allocator;
+    var map = try Map.initFromSlice(std.testing.io, allocator, @embedFile("map.tmj"));
+    defer map.deinit(allocator);
+
+    const nested = map.findLayer("Nested Layer").?;
+    try expectEqualStrings("Nested Layer", nested.name);
+    try expectEqual(5, nested.id);
+}
+
 const tmz = @import("tmz");
 const Map = tmz.Map;
 
 const changeTestDir = @import("tests.zig").changeTestDir;
 
 const std = @import("std");
-const expectEqualDeep = std.testing.expectEqualDeep;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
