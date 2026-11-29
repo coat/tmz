@@ -7,10 +7,10 @@ const std = @import("std");
 const tmz = @import("tmz");
 
 pub fn main(init: std.process.Init) !void {
-    const map = try tmz.Map.initFromFile(init.io, init.gpa, "map.tmj");
-    defer map.deinit();
+    var map = try tmz.Map.initFromFile(init.io, init.gpa, "map.tmj");
+    defer map.deinit(init.gpa);
 
-    std.debug.info("Map size: {d} × {d}\n", .{ map.width, map.height });
+    std.debug.print("Map size: {d} × {d}\n", .{ map.width, map.height });
 }
 ```
 
@@ -46,19 +46,19 @@ exe.root_module.addImport("tmz", tmz.module("tmz"));
 var map = try tmz.Map.initFromFile(io, allocator, "map.tmj");
 defer map.deinit(allocator);
 
-std.debug.info("Map size: {d} x {d}\n", .{ map.width, map.height });
+std.debug.print("Map size: {d} x {d}\n", .{ map.width, map.height });
 
 const object = map.findObject("player");
 if (object) |player| {
-  std.debug.info("Player position: {d},{d}\n", .{ player.x, player.y });
+  std.debug.print("Player position: {d},{d}\n", .{ player.x, player.y });
 }
 
 const ground_layer = map.findLayer("ground");
 if (ground_layer) |layer| {
-  for (layer.content.data.items) |gid| {
-    const tile = map.getTile(gid);
-    if (tile) |t| {
-      drawTile(t.image, t.x, t.y, t.orientation);
+  for (layer.content.tile_layer.data.items) |gid| {
+    const result = map.getTile(gid);
+    if (result) |r| {
+      drawTile(r.tileset.image, r.tile.x, r.tile.y);
     }
   }
 }
@@ -71,11 +71,11 @@ document.
 ### Tilesets
 
 ```zig
-var tileset = try tmz.Tileset.initFromSlice(allocator, @embedFile("tileset.tsj"));
+var tileset = try tmz.Tileset.initFromSlice(io, allocator, @embedFile("tileset.tsj"));
 defer tileset.deinit(allocator);
 
-if (tileset.name) |name| {
-    std.debug.info("Tileset name: {s}", .{ name });
+if (tileset.image) |image| {
+    std.debug.print("Tileset image: {s}\n", .{ image });
 }
 ```
 
@@ -88,7 +88,7 @@ An `Io` instance is used for loading files (tilesets, templates, etc.).
 ## Building
 
 Building the library requires [Zig
-0.16.0](https://ziglang.org/download/#release-0.16.0).
+0.17.1](https://ziglang.org/download/#release-0.17.1).
 
 ### Development Environment
 
