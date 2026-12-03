@@ -76,4 +76,13 @@ test "Color is parsed from string" {
 pub const layer = @import("layer.zig");
 pub const tileset = @import("tileset.zig");
 
+/// Default maximum size for JSON files read via `std.Io.Dir`.
+pub const default_max_file_bytes: Io.Limit = .limited(64 * 1024 * 1024);
+
+/// Reads an entire file from `dir` into a newly allocated buffer owned by the caller.
+pub fn readFileAlloc(io: Io, dir: Io.Dir, path: []const u8, allocator: std.mem.Allocator) ![]u8 {
+    return dir.readFileAlloc(io, path, allocator, default_max_file_bytes);
+}
+
 const std = @import("std");
+const Io = std.Io;
