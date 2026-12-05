@@ -1,12 +1,13 @@
 test "initFromSlice" {
-    try changeTestDir();
+    const io = std.testing.io;
+    var test_dir = try openTestDir();
+    defer test_dir.close(io);
 
     const test_map = @embedFile("map.tmj");
 
     const allocator = std.testing.allocator;
-    const io = std.testing.io;
 
-    var map = try Map.initFromSlice(io, allocator, test_map);
+    var map = try Map.initFromSlice(io, test_dir, allocator, test_map);
     defer map.deinit(allocator);
 
     try baseTests(map);
@@ -14,7 +15,9 @@ test "initFromSlice" {
 }
 
 test "initFromFile" {
-    try changeTestDir();
+    const io = std.testing.io;
+    var test_dir = try openTestDir();
+    defer test_dir.close(io);
 
     const allocator = std.testing.allocator;
 
@@ -27,11 +30,22 @@ test "initFromFile" {
     };
 
     for (test_maps) |test_map| {
-        var map = try Map.initFromFile(std.testing.io, allocator, test_map);
+        var map = try Map.initFromFile(io, test_dir, allocator, test_map);
         defer map.deinit(allocator);
 
         try regularMapTests(map);
     }
+}
+
+test "initFromFile resolves external references relative to map directory" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+
+    var map = try Map.initFromFile(io, .cwd(), allocator, "test/map.tmj");
+    defer map.deinit(allocator);
+
+    try baseTests(map);
+    try templateObjectTests(map);
 }
 
 fn regularMapTests(map: Map) !void {
@@ -44,10 +58,11 @@ fn regularMapTests(map: Map) !void {
 }
 
 test "infinite maps" {
-    try changeTestDir();
+    const io = std.testing.io;
+    var test_dir = try openTestDir();
+    defer test_dir.close(io);
 
     const allocator = std.testing.allocator;
-    const io = std.testing.io;
 
     const test_maps = [_][]const u8{
         "map-infinite-csv.tmj",
@@ -55,7 +70,7 @@ test "infinite maps" {
     };
 
     for (test_maps) |test_map| {
-        var map = try Map.initFromFile(io, allocator, test_map);
+        var map = try Map.initFromFile(io, test_dir, allocator, test_map);
         defer map.deinit(allocator);
 
         try infiniteMapTests(map);
@@ -63,7 +78,9 @@ test "infinite maps" {
 }
 
 test "negative coordinate infinite maps" {
-    try changeTestDir();
+    const io = std.testing.io;
+    var test_dir = try openTestDir();
+    defer test_dir.close(io);
 
     const allocator = std.testing.allocator;
 
@@ -73,7 +90,7 @@ test "negative coordinate infinite maps" {
     };
 
     for (test_maps) |test_map| {
-        var map = try Map.initFromFile(std.testing.io, allocator, test_map);
+        var map = try Map.initFromFile(io, test_dir, allocator, test_map);
         defer map.deinit(allocator);
 
         try expectEqual(true, map.infinite);
@@ -170,12 +187,14 @@ fn templateObjectTests(map: Map) !void {
 }
 
 test "getTile with multiple tilesets" {
-    try changeTestDir();
+    const io = std.testing.io;
+    var test_dir = try openTestDir();
+    defer test_dir.close(io);
 
     const allocator = std.testing.allocator;
     const test_map = @embedFile("map.tmj");
 
-    var map = try Map.initFromSlice(std.testing.io, allocator, test_map);
+    var map = try Map.initFromSlice(io, test_dir, allocator, test_map);
     defer map.deinit(allocator);
 
     try expectEqual(null, map.getTile(0));
@@ -192,13 +211,14 @@ test "getTile with multiple tilesets" {
 }
 
 test "findObject" {
-    try changeTestDir();
+    const io = std.testing.io;
+    var test_dir = try openTestDir();
+    defer test_dir.close(io);
 
     const allocator = std.testing.allocator;
-    const io = std.testing.io;
     const test_map = @embedFile("map.tmj");
 
-    var map = try Map.initFromSlice(io, allocator, test_map);
+    var map = try Map.initFromSlice(io, test_dir, allocator, test_map);
     defer map.deinit(allocator);
 
     const object = map.findObject("hello").?;
@@ -210,13 +230,14 @@ test "findObject" {
 }
 
 test "findLayerByClass" {
-    try changeTestDir();
+    const io = std.testing.io;
+    var test_dir = try openTestDir();
+    defer test_dir.close(io);
 
     const allocator = std.testing.allocator;
-    const io = std.testing.io;
     const test_map = @embedFile("map.tmj");
 
-    var map = try Map.initFromSlice(io, allocator, test_map);
+    var map = try Map.initFromSlice(io, test_dir, allocator, test_map);
     defer map.deinit(allocator);
 
     const layer = map.findLayerByClass("bar").?;
@@ -230,13 +251,14 @@ test "findLayerByClass" {
 }
 
 test "findLayersByClass" {
-    try changeTestDir();
+    const io = std.testing.io;
+    var test_dir = try openTestDir();
+    defer test_dir.close(io);
 
     const allocator = std.testing.allocator;
-    const io = std.testing.io;
     const test_map = @embedFile("map.tmj");
 
-    var map = try Map.initFromSlice(io, allocator, test_map);
+    var map = try Map.initFromSlice(io, test_dir, allocator, test_map);
     defer map.deinit(allocator);
 
     var results: std.ArrayList(tmz.Layer) = .empty;
@@ -275,10 +297,12 @@ test "Gid decodes Tiled high flip/rotation flag bits" {
 }
 
 test "getTile strips flip and rotation flags" {
-    try changeTestDir();
+    const io = std.testing.io;
+    var test_dir = try openTestDir();
+    defer test_dir.close(io);
 
     const allocator = std.testing.allocator;
-    var map = try Map.initFromSlice(std.testing.io, allocator, @embedFile("map.tmj"));
+    var map = try Map.initFromSlice(io, test_dir, allocator, @embedFile("map.tmj"));
     defer map.deinit(allocator);
 
     const flagged_gid: u32 = 2 | 0x8000_0000 | 0x4000_0000;
@@ -291,10 +315,12 @@ test "getTile strips flip and rotation flags" {
 }
 
 test "findLayer searches nested group layers" {
-    try changeTestDir();
+    const io = std.testing.io;
+    var test_dir = try openTestDir();
+    defer test_dir.close(io);
 
     const allocator = std.testing.allocator;
-    var map = try Map.initFromSlice(std.testing.io, allocator, @embedFile("map.tmj"));
+    var map = try Map.initFromSlice(io, test_dir, allocator, @embedFile("map.tmj"));
     defer map.deinit(allocator);
 
     const nested = map.findLayer("Nested Layer").?;
@@ -305,7 +331,7 @@ test "findLayer searches nested group layers" {
 const tmz = @import("tmz");
 const Map = tmz.Map;
 
-const changeTestDir = @import("tests.zig").changeTestDir;
+const openTestDir = @import("tests.zig").openTestDir;
 
 const std = @import("std");
 const expectEqual = std.testing.expectEqual;

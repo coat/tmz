@@ -14,7 +14,7 @@ class: ?[]const u8,
 
 pub const Orientation = enum { orthogonal, isometric, staggered, hexagonal };
 
-pub fn initFromSlice(io: Io, alloc: Allocator, json: []const u8) !Map {
+pub fn initFromSlice(io: Io, dir: Io.Dir, alloc: Allocator, json: []const u8) !Map {
     var arena = std.heap.ArenaAllocator.init(alloc);
     defer arena.deinit();
     const arena_allocator = arena.allocator();
@@ -41,7 +41,7 @@ pub fn initFromSlice(io: Io, alloc: Allocator, json: []const u8) !Map {
 
     if (json_map.tilesets) |json_tilesets| {
         for (json_tilesets) |json_tileset| {
-            var tileset = try Tileset.fromJson(io, alloc, json_tileset);
+            var tileset = try Tileset.fromJson(io, dir, alloc, json_tileset);
             errdefer tileset.deinit(alloc);
             try map.tilesets.append(alloc, tileset);
         }
@@ -49,7 +49,7 @@ pub fn initFromSlice(io: Io, alloc: Allocator, json: []const u8) !Map {
 
     if (json_map.layers) |json_layers| {
         for (json_layers) |json_layer| {
-            var layer = try Layer.fromJson(io, alloc, json_layer);
+            var layer = try Layer.fromJson(io, dir, alloc, json_layer);
             errdefer layer.deinit(alloc);
             if (map.layers.fetchRemove(layer.name)) |old| {
                 var old_layer = old.value;
@@ -74,21 +74,19 @@ pub fn initFromSlice(io: Io, alloc: Allocator, json: []const u8) !Map {
     return map;
 }
 
-pub fn initFromFile(io: Io, allocator: Allocator, path: []const u8) !Map {
-    const file = try Io.Dir.cwd().openFile(io, path, .{});
-    defer file.close(io);
-
-    var reader = file.readerStreaming(io, &.{});
-
-    var out: Io.Writer.Allocating = .init(allocator);
-    defer out.deinit();
-
-    _ = try reader.interface.streamRemaining(&out.writer);
-
-    const json = try out.toOwnedSlice();
+/// Loads a `.tmj` map from `path` inside `dir`, resolving external tilesets
+/// and object templates relative to the map file's directory.
+pub fn initFromFile(io: Io, dir: Io.Dir, allocator: Allocator, path: []const u8) !Map {
+    const json = try tmz.readFileAlloc(io, dir, path, allocator);
     defer allocator.free(json);
 
-    return initFromSlice(io, allocator, json);
+    if (Io.Dir.path.dirname(path)) |dirname| {
+        var base_dir = try dir.openDir(io, dirname, .{});
+        defer base_dir.close(io);
+        return initFromSlice(io, base_dir, allocator, json);
+    }
+
+    return initFromSlice(io, dir, allocator, json);
 }
 
 pub fn deinit(self: *Map, allocator: Allocator) void {

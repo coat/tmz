@@ -1,23 +1,26 @@
 test "initFromSlice" {
-    try changeTestDir();
+    const io = std.testing.io;
+    var test_dir = try openTestDir();
+    defer test_dir.close(io);
 
     const test_tileset = @embedFile("tileset.tsj");
 
     const allocator = std.testing.allocator;
-    const io = std.testing.io;
 
-    var tileset = try Tileset.initFromSlice(io, allocator, test_tileset);
+    var tileset = try Tileset.initFromSlice(io, test_dir, allocator, test_tileset);
     defer tileset.deinit(allocator);
 
     try tilesetTests(tileset);
 }
 
 test "initFromFile" {
-    try changeTestDir();
+    const io = std.testing.io;
+    var test_dir = try openTestDir();
+    defer test_dir.close(io);
 
     const allocator = std.testing.allocator;
 
-    var tileset = try Tileset.initFromFile(std.testing.io, allocator, "tileset.tsj");
+    var tileset = try Tileset.initFromFile(io, test_dir, allocator, "tileset.tsj");
     defer tileset.deinit(allocator);
 
     try tilesetTests(tileset);
@@ -64,10 +67,12 @@ fn tilesetTests(tileset: Tileset) !void {
 }
 
 test "image collection tileset with columns == 0 preserves tile dimensions" {
-    try changeTestDir();
+    const io = std.testing.io;
+    var test_dir = try openTestDir();
+    defer test_dir.close(io);
 
     const allocator = std.testing.allocator;
-    var tileset = try Tileset.initFromFile(std.testing.io, allocator, "images_tileset.tsj");
+    var tileset = try Tileset.initFromFile(io, test_dir, allocator, "images_tileset.tsj");
     defer tileset.deinit(allocator);
 
     try expectEqual(0, tileset.columns);
@@ -79,10 +84,18 @@ test "image collection tileset with columns == 0 preserves tile dimensions" {
     try expectEqual(16, tile.height);
 }
 
+test "initFromFile resolves tileset relative to directory" {
+    const allocator = std.testing.allocator;
+    var tileset = try Tileset.initFromFile(std.testing.io, .cwd(), allocator, "test/tileset.tsj");
+    defer tileset.deinit(allocator);
+
+    try tilesetTests(tileset);
+}
+
 const tmz = @import("tmz");
 const Tileset = tmz.Tileset;
 
-const changeTestDir = @import("tests.zig").changeTestDir;
+const openTestDir = @import("tests.zig").openTestDir;
 
 const std = @import("std");
 const expectEqual = std.testing.expectEqual;

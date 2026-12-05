@@ -29,7 +29,7 @@ pub const Object = struct {
         text,
     };
 
-    pub fn fromJson(io: Io, allocator: Allocator, json_obj: JsonObject) !Object {
+    pub fn fromJson(io: Io, dir: Io.Dir, allocator: Allocator, json_obj: JsonObject) !Object {
         var properties: std.StringHashMapUnmanaged(Property) = .empty;
         errdefer {
             var it = properties.valueIterator();
@@ -43,17 +43,7 @@ pub const Object = struct {
             defer arena.deinit();
             const arena_allocator = arena.allocator();
 
-            const file = try Io.Dir.cwd().openFile(io, template, .{});
-            defer file.close(io);
-
-            var reader = file.readerStreaming(io, &.{});
-
-            var out: Io.Writer.Allocating = .init(arena_allocator);
-            defer out.deinit();
-
-            _ = try reader.interface.streamRemaining(&out.writer);
-
-            const json = try out.toOwnedSlice();
+            const json = try tmz.readFileAlloc(io, dir, template, arena_allocator);
 
             const parsed_value = try std.json.parseFromSliceLeaky(std.json.Value, arena_allocator, json, .{ .ignore_unknown_fields = true });
             const json_template = try std.json.parseFromValueLeaky(JsonObject.Template, arena_allocator, parsed_value, .{ .ignore_unknown_fields = true });
@@ -248,7 +238,8 @@ pub const Text = struct {
     }
 };
 
-const Property = @import("root.zig").Property;
+const tmz = @import("root.zig");
+const Property = tmz.Property;
 
 const std = @import("std");
 const Io = std.Io;

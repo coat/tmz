@@ -1,8 +1,10 @@
 test "object template: instance overrides template fields and properties" {
-    try changeTestDir();
+    const io = std.testing.io;
+    var test_dir = try openTestDir();
+    defer test_dir.close(io);
     const allocator = std.testing.allocator;
 
-    var map = try Map.initFromFile(std.testing.io, allocator, "map_template_override.tmj");
+    var map = try Map.initFromFile(io, test_dir, allocator, "map_template_override.tmj");
     defer map.deinit(allocator);
 
     const obj = map.findObject("override_test").?;
@@ -42,7 +44,7 @@ test "point object and omitted optional fields" {
     const managed = try std.json.parseFromValue(tmz.Object.JsonObject, allocator, parsed.value, .{});
     defer managed.deinit();
 
-    var obj = try tmz.Object.fromJson(std.testing.io, allocator, managed.value);
+    var obj = try tmz.Object.fromJson(std.testing.io, .cwd(), allocator, managed.value);
     defer obj.deinit(allocator);
 
     try expectEqual(.point, obj.type);
@@ -66,7 +68,7 @@ test "object with ellipse: false is treated as rectangle" {
     const managed = try std.json.parseFromValue(tmz.Object.JsonObject, allocator, parsed.value, .{});
     defer managed.deinit();
 
-    var obj = try tmz.Object.fromJson(std.testing.io, allocator, managed.value);
+    var obj = try tmz.Object.fromJson(std.testing.io, .cwd(), allocator, managed.value);
     defer obj.deinit(allocator);
 
     try expectEqual(.rectangle, obj.type);
@@ -74,7 +76,7 @@ test "object with ellipse: false is treated as rectangle" {
 
 const tmz = @import("tmz");
 const Map = tmz.Map;
-const changeTestDir = @import("tests.zig").changeTestDir;
+const openTestDir = @import("tests.zig").openTestDir;
 const std = @import("std");
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;

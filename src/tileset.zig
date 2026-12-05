@@ -10,7 +10,7 @@ pub const Tileset = struct {
     tiles: std.AutoHashMapUnmanaged(u32, Tile),
     properties: std.StringHashMapUnmanaged(Property),
 
-    pub fn initFromSlice(io: Io, allocator: Allocator, json: []const u8) !Tileset {
+    pub fn initFromSlice(io: Io, dir: Io.Dir, allocator: Allocator, json: []const u8) !Tileset {
         var arena_state = std.heap.ArenaAllocator.init(allocator);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
@@ -29,12 +29,12 @@ pub const Tileset = struct {
             .{ .ignore_unknown_fields = true },
         );
 
-        return try fromJson(io, allocator, json_tileset);
+        return try fromJson(io, dir, allocator, json_tileset);
     }
 
-    pub fn fromJson(io: Io, allocator: Allocator, json_tileset: JsonTileset) !Tileset {
+    pub fn fromJson(io: Io, dir: Io.Dir, allocator: Allocator, json_tileset: JsonTileset) !Tileset {
         if (json_tileset.source) |source| {
-            var source_tileset = try initFromFile(io, allocator, source);
+            var source_tileset = try initFromFile(io, dir, allocator, source);
             source_tileset.first_gid = json_tileset.firstgid orelse 1;
 
             return source_tileset;
@@ -113,21 +113,19 @@ pub const Tileset = struct {
         return tileset;
     }
 
-    pub fn initFromFile(io: Io, allocator: Allocator, path: []const u8) anyerror!Tileset {
-        const file = try Io.Dir.cwd().openFile(io, path, .{});
-        defer file.close(io);
-
-        var reader = file.readerStreaming(io, &.{});
-
-        var out: Io.Writer.Allocating = .init(allocator);
-        defer out.deinit();
-
-        _ = try reader.interface.streamRemaining(&out.writer);
-
-        const json = try out.toOwnedSlice();
+    /// Loads a `.tsj` tileset from `path` inside `dir`, resolving any nested
+    /// `source` tileset relative to this file's directory.
+    pub fn initFromFile(io: Io, dir: Io.Dir, allocator: Allocator, path: []const u8) anyerror!Tileset {
+        const json = try tmz.readFileAlloc(io, dir, path, allocator);
         defer allocator.free(json);
 
-        return initFromSlice(io, allocator, json);
+        if (Io.Dir.path.dirname(path)) |dirname| {
+            var base_dir = try dir.openDir(io, dirname, .{});
+            defer base_dir.close(io);
+            return initFromSlice(io, base_dir, allocator, json);
+        }
+
+        return initFromSlice(io, dir, allocator, json);
     }
 
     pub fn deinit(self: *Tileset, allocator: Allocator) void {
@@ -200,6 +198,7 @@ pub const Frame = struct {
     tileid: u32,
 };
 
+const tmz = @import("root.zig");
 const Property = @import("Property.zig");
 
 const std = @import("std");
