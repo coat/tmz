@@ -7,7 +7,7 @@ const std = @import("std");
 const tmz = @import("tmz");
 
 pub fn main(init: std.process.Init) !void {
-    var map = try tmz.Map.initFromFile(init.io, init.gpa, "map.tmj");
+    var map = try tmz.Map.initFromFile(init.io, .cwd(), init.gpa, "map.tmj");
     defer map.deinit(init.gpa);
 
     std.debug.print("Map size: {d} × {d}\n", .{ map.width, map.height });
@@ -43,7 +43,7 @@ exe.root_module.addImport("tmz", tmz.module("tmz"));
 ### Maps
 
 ```zig
-var map = try tmz.Map.initFromFile(io, allocator, "map.tmj");
+var map = try tmz.Map.initFromFile(io, dir, allocator, "map.tmj");
 defer map.deinit(allocator);
 
 std.debug.print("Map size: {d} x {d}\n", .{ map.width, map.height });
@@ -71,7 +71,7 @@ document.
 ### Tilesets
 
 ```zig
-var tileset = try tmz.Tileset.initFromSlice(io, allocator, @embedFile("tileset.tsj"));
+var tileset = try tmz.Tileset.initFromSlice(io, dir, allocator, @embedFile("tileset.tsj"));
 defer tileset.deinit(allocator);
 
 if (tileset.image) |image| {
@@ -83,7 +83,7 @@ if (tileset.image) |image| {
 (.tsj)](https://doc.mapeditor.org/en/stable/reference/json-map-format/#tileset)
 document.
 
-An `Io` instance is used for loading files (tilesets, templates, etc.).
+An `Io` instance and base `Io.Dir` are used for loading files (tilesets, templates, etc.). `initFromFile` resolves external references relative to the file's directory.
 
 ## Building
 
