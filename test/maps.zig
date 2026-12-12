@@ -10,8 +10,8 @@ test "initFromSlice" {
     var map = try Map.initFromSlice(io, test_dir, allocator, test_map);
     defer map.deinit(allocator);
 
-    try baseTests(map);
-    try templateObjectTests(map);
+    try baseTests(&map);
+    try templateObjectTests(&map);
 }
 
 test "initFromFile" {
@@ -33,7 +33,7 @@ test "initFromFile" {
         var map = try Map.initFromFile(io, test_dir, allocator, test_map);
         defer map.deinit(allocator);
 
-        try regularMapTests(map);
+        try regularMapTests(&map);
     }
 }
 
@@ -44,17 +44,17 @@ test "initFromFile resolves external references relative to map directory" {
     var map = try Map.initFromFile(io, .cwd(), allocator, "test/map.tmj");
     defer map.deinit(allocator);
 
-    try baseTests(map);
-    try templateObjectTests(map);
+    try baseTests(&map);
+    try templateObjectTests(&map);
 }
 
-fn regularMapTests(map: Map) !void {
+fn regularMapTests(map: *const Map) !void {
     try baseTests(map);
 
     try expectEqual(false, map.infinite);
 
     const layer = map.findLayer("Tile Layer 1").?;
-    try expectEqual(1, layer.content.tile_layer.data.items[0]);
+    try expectEqual(1, layer.content.tile_layer.data[0]);
 }
 
 test "infinite maps" {
@@ -73,7 +73,7 @@ test "infinite maps" {
         var map = try Map.initFromFile(io, test_dir, allocator, test_map);
         defer map.deinit(allocator);
 
-        try infiniteMapTests(map);
+        try infiniteMapTests(&map);
     }
 }
 
@@ -104,7 +104,7 @@ test "negative coordinate infinite maps" {
     }
 }
 
-fn infiniteMapTests(map: Map) !void {
+fn infiniteMapTests(map: *const Map) !void {
     try baseTests(map);
 
     try expectEqual(true, map.infinite);
@@ -113,7 +113,7 @@ fn infiniteMapTests(map: Map) !void {
     try expectEqual(7, layer.content.tile_layer.chunks.?[0].data[0]);
 }
 
-fn baseTests(map: Map) !void {
+fn baseTests(map: *const Map) !void {
     try expectEqual(0xaa, map.background_color.?.a);
     try expectEqual(0xbb, map.background_color.?.r);
     try expectEqual(0xcc, map.background_color.?.g);
@@ -125,17 +125,17 @@ fn baseTests(map: Map) !void {
     try expectEqual(16, map.tile_width);
     try expectEqual(16, map.tile_height);
 
-    try expectEqual(2, map.tilesets.items.len);
+    try expectEqual(2, map.tilesets.len);
 
-    const tileset = map.tilesets.items[0];
-    try expectEqual(1, tileset.first_gid);
-    try expectEqualStrings("tilemap.png", tileset.image.?);
+    const tileset_ref = &map.tilesets[0];
+    try expectEqual(1, tileset_ref.first_gid);
+    try expectEqualStrings("tilemap.png", tileset_ref.tileset.image.?);
 
     const bad_tile = map.getTile(0);
     try expectEqual(null, bad_tile);
 
     const foo = map.getTile(2).?;
-    try expectEqual(2 - tileset.first_gid, foo.tile.id);
+    try expectEqual(2 - tileset_ref.first_gid, foo.tile.id);
     try expectEqual(16, foo.tile.x);
     try expectEqual(0, foo.tile.y);
 
@@ -146,7 +146,8 @@ fn baseTests(map: Map) !void {
     try expectEqual(16, result.tile.width);
     try expectEqual(16, result.tile.height);
 
-    try expectEqual(tileset.first_gid, result.tileset.first_gid);
+    try expectEqual(tileset_ref.first_gid, result.first_gid);
+    try expectEqual(&tileset_ref.tileset, result.tileset);
 
     try expectEqual(480, map.pixelWidth());
     try expectEqual(480, map.pixelHeight());
@@ -160,7 +161,7 @@ fn baseTests(map: Map) !void {
     try expectEqualStrings("test_value", prop.value.string);
 }
 
-fn templateObjectTests(map: Map) !void {
+fn templateObjectTests(map: *const Map) !void {
     const obj = map.findObject("template_instance").?;
 
     // Instance overrides template's name "oh"
@@ -201,11 +202,11 @@ test "getTile with multiple tilesets" {
 
     const tile_from_first = map.getTile(2).?;
     try expectEqual(1, tile_from_first.tile.id);
-    try expectEqual(1, tile_from_first.tileset.first_gid);
+    try expectEqual(1, tile_from_first.first_gid);
 
     const tile_from_second = map.getTile(5).?;
     try expectEqual(0, tile_from_second.tile.id);
-    try expectEqual(5, tile_from_second.tileset.first_gid);
+    try expectEqual(5, tile_from_second.first_gid);
 
     try expectEqual(null, map.getTile(9999));
 }
@@ -261,14 +262,14 @@ test "findLayersByClass" {
     var map = try Map.initFromSlice(io, test_dir, allocator, test_map);
     defer map.deinit(allocator);
 
-    var results: std.ArrayList(tmz.Layer) = .empty;
+    var results: std.ArrayList(*const tmz.Layer) = .empty;
     defer results.deinit(allocator);
 
     try map.findLayersByClass(allocator, "bar", &results);
     try expectEqual(1, results.items.len);
     try expectEqualStrings("Tile Layer 1", results.items[0].name);
 
-    var no_results: std.ArrayList(tmz.Layer) = .empty;
+    var no_results: std.ArrayList(*const tmz.Layer) = .empty;
     defer no_results.deinit(allocator);
 
     try map.findLayersByClass(allocator, "non_existent", &no_results);
@@ -308,10 +309,39 @@ test "getTile strips flip and rotation flags" {
     const flagged_gid: u32 = 2 | 0x8000_0000 | 0x4000_0000;
     const result = map.getTile(flagged_gid).?;
     try expectEqual(1, result.tile.id);
-    try expectEqual(1, result.tileset.first_gid);
+    try expectEqual(1, result.first_gid);
 
     // Flags with zero tile ID should still return null.
     try expectEqual(null, map.getTile(0x8000_0000));
+}
+
+test "layers preserve draw order and allow duplicate names" {
+    const io = std.testing.io;
+    var test_dir = try openTestDir();
+    defer test_dir.close(io);
+
+    const allocator = std.testing.allocator;
+    const json =
+        \\{
+        \\  "height": 1, "width": 1, "tileheight": 16, "tilewidth": 16,
+        \\  "infinite": false, "nextlayerid": 4, "orientation": "orthogonal",
+        \\  "tiledversion": "1.12.1", "version": "1.10",
+        \\  "layers": [
+        \\    {"id": 1, "name": "dup", "type": "tilelayer", "data": [1]},
+        \\    {"id": 2, "name": "mid", "type": "tilelayer", "data": [2]},
+        \\    {"id": 3, "name": "dup", "type": "tilelayer", "data": [3]}
+        \\  ]
+        \\}
+    ;
+
+    var map = try Map.initFromSlice(io, test_dir, allocator, json);
+    defer map.deinit(allocator);
+
+    try expectEqual(3, map.layers.len);
+    try expectEqual(1, map.layers[0].id);
+    try expectEqual(2, map.layers[1].id);
+    try expectEqual(3, map.layers[2].id);
+    try expectEqual(1, map.findLayer("dup").?.id);
 }
 
 test "findLayer searches nested group layers" {

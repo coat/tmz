@@ -31,7 +31,6 @@ fn tilesetTests(tileset: Tileset) !void {
     try expectEqual(16, tileset.tile_width);
     try expectEqual(16, tileset.tile_height);
     try expectEqual(4, tileset.tiles.size);
-    try expectEqual(1, tileset.first_gid);
     try expectEqualStrings("tilemap.png", tileset.image.?);
 
     const tile_0 = tileset.tiles.get(0).?;

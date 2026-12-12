@@ -5,14 +5,25 @@ tile_height: u32,
 infinite: bool,
 orientation: Orientation,
 
-layers: std.StringHashMapUnmanaged(Layer),
+layers: []Layer,
 properties: std.StringHashMapUnmanaged(Property),
-tilesets: std.ArrayList(Tileset),
+tilesets: []TilesetRef,
 
 background_color: ?Color = null,
 class: ?[]const u8,
 
 pub const Orientation = enum { orthogonal, isometric, staggered, hexagonal };
+
+/// Associates a map-local `first_gid` with a tileset so tilesets themselves
+/// stay independent of any single map and can be shared later.
+pub const TilesetRef = struct {
+    first_gid: u32,
+    tileset: Tileset,
+
+    pub fn deinit(self: *TilesetRef, allocator: Allocator) void {
+        self.tileset.deinit(allocator);
+    }
+};
 
 pub fn initFromSlice(io: Io, dir: Io.Dir, alloc: Allocator, json: []const u8) !Map {
     var arena = std.heap.ArenaAllocator.init(alloc);
@@ -33,30 +44,41 @@ pub fn initFromSlice(io: Io, dir: Io.Dir, alloc: Allocator, json: []const u8) !M
 
         .background_color = if (json_map.backgroundcolor) |color| color else null,
         .class = if (json_map.class) |c| try alloc.dupe(u8, c) else null,
-        .tilesets = .empty,
-        .layers = .empty,
+        .tilesets = &.{},
+        .layers = &.{},
         .properties = .empty,
     };
     errdefer map.deinit(alloc);
 
     if (json_map.tilesets) |json_tilesets| {
-        for (json_tilesets) |json_tileset| {
-            var tileset = try Tileset.fromJson(io, dir, alloc, json_tileset);
-            errdefer tileset.deinit(alloc);
-            try map.tilesets.append(alloc, tileset);
+        const tilesets = try alloc.alloc(TilesetRef, json_tilesets.len);
+        var initialized: usize = 0;
+        errdefer {
+            for (tilesets[0..initialized]) |*ref| ref.deinit(alloc);
+            alloc.free(tilesets);
         }
+        for (json_tilesets, 0..) |json_tileset, i| {
+            tilesets[i] = .{
+                .first_gid = json_tileset.firstgid orelse 1,
+                .tileset = try Tileset.fromJson(io, dir, alloc, json_tileset),
+            };
+            initialized += 1;
+        }
+        map.tilesets = tilesets;
     }
 
     if (json_map.layers) |json_layers| {
-        for (json_layers) |json_layer| {
-            var layer = try Layer.fromJson(io, dir, alloc, json_layer);
-            errdefer layer.deinit(alloc);
-            if (map.layers.fetchRemove(layer.name)) |old| {
-                var old_layer = old.value;
-                old_layer.deinit(alloc);
-            }
-            try map.layers.put(alloc, layer.name, layer);
+        const layers = try alloc.alloc(Layer, json_layers.len);
+        var initialized: usize = 0;
+        errdefer {
+            for (layers[0..initialized]) |*layer| layer.deinit(alloc);
+            alloc.free(layers);
         }
+        for (json_layers, 0..) |json_layer, i| {
+            layers[i] = try Layer.fromJson(io, dir, alloc, json_layer);
+            initialized += 1;
+        }
+        map.layers = layers;
     }
 
     if (json_map.properties) |properties| {
@@ -92,16 +114,15 @@ pub fn initFromFile(io: Io, dir: Io.Dir, allocator: Allocator, path: []const u8)
 pub fn deinit(self: *Map, allocator: Allocator) void {
     if (self.class) |class| allocator.free(class);
 
-    var layers_it = self.layers.valueIterator();
-    while (layers_it.next()) |layer| {
-        layer.*.deinit(allocator);
+    for (self.layers) |*layer| {
+        layer.deinit(allocator);
     }
-    self.layers.deinit(allocator);
+    if (self.layers.len > 0) allocator.free(self.layers);
 
-    for (self.tilesets.items) |*tileset| {
-        tileset.deinit(allocator);
+    for (self.tilesets) |*ref| {
+        ref.deinit(allocator);
     }
-    self.tilesets.deinit(allocator);
+    if (self.tilesets.len > 0) allocator.free(self.tilesets);
 
     var properties_it = self.properties.valueIterator();
     while (properties_it.next()) |prop| {
@@ -111,36 +132,36 @@ pub fn deinit(self: *Map, allocator: Allocator) void {
 }
 
 pub const TileResult = struct {
-    tile: Tile,
-    tileset: Tileset,
+    tile: *const Tile,
+    tileset: *const Tileset,
+    first_gid: u32,
 };
 
-pub fn getTile(self: Map, gid: u32) ?TileResult {
+pub fn getTile(self: *const Map, gid: u32) ?TileResult {
     const raw_gid: u32 = Gid.fromInt(gid).gid;
     if (raw_gid == 0) return null;
 
-    var i = self.tilesets.items.len;
+    var i = self.tilesets.len;
     while (i > 0) {
         i -= 1;
-        const tileset = self.tilesets.items[i];
-        if (tileset.first_gid <= raw_gid) {
-            const tile = tileset.tiles.get(raw_gid - tileset.first_gid) orelse return null;
-            return .{ .tile = tile, .tileset = tileset };
+        const ref = &self.tilesets[i];
+        if (ref.first_gid <= raw_gid) {
+            const tile = ref.tileset.tiles.getPtr(raw_gid - ref.first_gid) orelse return null;
+            return .{ .tile = tile, .tileset = &ref.tileset, .first_gid = ref.first_gid };
         }
     }
     return null;
 }
 
 /// Finds first object by class, searching recursively through group layers.
-pub fn findObjectByClass(self: Map, class: []const u8) ?Object {
+pub fn findObjectByClass(self: *const Map, class: []const u8) ?*const Object {
     return findObjectByClassInLayers(self.layers, class);
 }
 
-fn findObjectByClassInLayers(layers: std.StringHashMapUnmanaged(Layer), class: []const u8) ?Object {
-    var layer_it = layers.valueIterator();
-    while (layer_it.next()) |layer| {
+fn findObjectByClassInLayers(layers: []const Layer, class: []const u8) ?*const Object {
+    for (layers) |*layer| {
         switch (layer.content) {
-            .object_group => |og| if (og.getByClass(class)) |object| return object,
+            .object_group => |*og| if (og.getByClass(class)) |object| return object,
             .group => |group| if (findObjectByClassInLayers(group.layers, class)) |object| return object,
             else => {},
         }
@@ -149,15 +170,14 @@ fn findObjectByClassInLayers(layers: std.StringHashMapUnmanaged(Layer), class: [
 }
 
 /// Finds first object by name, searching recursively through group layers.
-pub fn findObject(self: Map, name: []const u8) ?Object {
+pub fn findObject(self: *const Map, name: []const u8) ?*const Object {
     return findObjectInLayers(self.layers, name);
 }
 
-fn findObjectInLayers(layers: std.StringHashMapUnmanaged(Layer), name: []const u8) ?Object {
-    var it = layers.valueIterator();
-    while (it.next()) |layer| {
+fn findObjectInLayers(layers: []const Layer, name: []const u8) ?*const Object {
+    for (layers) |*layer| {
         switch (layer.content) {
-            .object_group => |og| if (og.get(name)) |object| return object,
+            .object_group => |*og| if (og.get(name)) |object| return object,
             .group => |group| if (findObjectInLayers(group.layers, name)) |object| return object,
             else => {},
         }
@@ -166,14 +186,13 @@ fn findObjectInLayers(layers: std.StringHashMapUnmanaged(Layer), name: []const u
 }
 
 /// Finds first layer by name, searching recursively through group layers.
-pub fn findLayer(self: Map, name: []const u8) ?Layer {
+pub fn findLayer(self: *const Map, name: []const u8) ?*const Layer {
     return findLayerInLayers(self.layers, name);
 }
 
-fn findLayerInLayers(layers: std.StringHashMapUnmanaged(Layer), name: []const u8) ?Layer {
-    if (layers.get(name)) |layer| return layer;
-    var it = layers.valueIterator();
-    while (it.next()) |layer| {
+fn findLayerInLayers(layers: []const Layer, name: []const u8) ?*const Layer {
+    for (layers) |*layer| {
+        if (std.mem.eql(u8, layer.name, name)) return layer;
         if (layer.content == .group) {
             if (findLayerInLayers(layer.content.group.layers, name)) |found| return found;
         }
@@ -182,15 +201,14 @@ fn findLayerInLayers(layers: std.StringHashMapUnmanaged(Layer), name: []const u8
 }
 
 /// Finds first layer by class, searching recursively through group layers.
-pub fn findLayerByClass(self: Map, class: []const u8) ?Layer {
+pub fn findLayerByClass(self: *const Map, class: []const u8) ?*const Layer {
     return findLayerByClassInLayers(self.layers, class);
 }
 
-fn findLayerByClassInLayers(layers: std.StringHashMapUnmanaged(Layer), class: []const u8) ?Layer {
-    var it = layers.valueIterator();
-    while (it.next()) |layer| {
+fn findLayerByClassInLayers(layers: []const Layer, class: []const u8) ?*const Layer {
+    for (layers) |*layer| {
         if (layer.class) |layer_class| {
-            if (std.mem.eql(u8, class, layer_class)) return layer.*;
+            if (std.mem.eql(u8, class, layer_class)) return layer;
         }
         if (layer.content == .group) {
             if (findLayerByClassInLayers(layer.content.group.layers, class)) |found| return found;
@@ -200,15 +218,14 @@ fn findLayerByClassInLayers(layers: std.StringHashMapUnmanaged(Layer), class: []
 }
 
 /// Finds all layers by class, searching recursively through group layers and appending matches to `out`.
-pub fn findLayersByClass(self: Map, allocator: Allocator, class: []const u8, out: *std.ArrayList(Layer)) !void {
+pub fn findLayersByClass(self: *const Map, allocator: Allocator, class: []const u8, out: *std.ArrayList(*const Layer)) !void {
     try findLayersByClassInLayers(self.layers, allocator, class, out);
 }
 
-fn findLayersByClassInLayers(layers: std.StringHashMapUnmanaged(Layer), allocator: Allocator, class: []const u8, out: *std.ArrayList(Layer)) !void {
-    var it = layers.valueIterator();
-    while (it.next()) |layer| {
+fn findLayersByClassInLayers(layers: []const Layer, allocator: Allocator, class: []const u8, out: *std.ArrayList(*const Layer)) !void {
+    for (layers) |*layer| {
         if (layer.class) |layer_class| {
-            if (std.mem.eql(u8, class, layer_class)) try out.append(allocator, layer.*);
+            if (std.mem.eql(u8, class, layer_class)) try out.append(allocator, layer);
         }
         if (layer.content == .group) {
             try findLayersByClassInLayers(layer.content.group.layers, allocator, class, out);
@@ -216,11 +233,11 @@ fn findLayersByClassInLayers(layers: std.StringHashMapUnmanaged(Layer), allocato
     }
 }
 
-pub fn pixelWidth(self: Map) u32 {
+pub fn pixelWidth(self: *const Map) u32 {
     return self.width * self.tile_width;
 }
 
-pub fn pixelHeight(self: Map) u32 {
+pub fn pixelHeight(self: *const Map) u32 {
     return self.height * self.tile_height;
 }
 

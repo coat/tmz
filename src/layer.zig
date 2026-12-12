@@ -6,7 +6,16 @@ pub const Layer = struct {
     class: ?[]const u8 = null,
     properties: std.StringHashMapUnmanaged(Property),
 
-    pub fn fromJson(io: Io, dir: Io.Dir, allocator: Allocator, json_layer: JsonLayer) !Layer {
+    pub const LoadError = Allocator.Error ||
+        Io.Dir.ReadFileAllocError ||
+        Io.Dir.OpenError ||
+        std.json.ParseError(std.json.Scanner) ||
+        std.json.ParseFromValueError ||
+        std.base64.Error ||
+        Io.Reader.StreamError ||
+        error{ MissingField, DataSizeMismatch, Overflow, StreamTooLong, EndOfStream };
+
+    pub fn fromJson(io: Io, dir: Io.Dir, allocator: Allocator, json_layer: JsonLayer) LoadError!Layer {
         var properties: std.StringHashMapUnmanaged(Property) = .empty;
         errdefer {
             var it = properties.valueIterator();
@@ -196,31 +205,34 @@ pub const Compression = enum {
 };
 
 pub const TileLayer = struct {
-    data: std.ArrayList(u32),
+    data: []u32,
     chunks: ?[]Chunk = null,
 
     pub fn fromJson(allocator: Allocator, json_layer: Layer.JsonLayer) !TileLayer {
-        var layer: TileLayer = .{
-            .data = .empty,
-        };
-        errdefer layer.deinit(allocator);
-        if (json_layer.layer_data) |json_data| {
-            try layer.data.insertSlice(allocator, 0, json_data);
-        }
+        const data: []u32 = if (json_layer.layer_data) |json_data|
+            try allocator.dupe(u32, json_data)
+        else
+            &.{};
+        errdefer if (data.len > 0) allocator.free(data);
+
+        var chunks: ?[]Chunk = null;
         if (json_layer.chunks) |json_chunks| {
-            const chunks = try allocator.alloc(Chunk, json_chunks.len);
+            const slice = try allocator.alloc(Chunk, json_chunks.len);
             var initialized: usize = 0;
             errdefer {
-                for (chunks[0..initialized]) |*chunk| chunk.deinit(allocator);
-                allocator.free(chunks);
+                for (slice[0..initialized]) |*chunk| chunk.deinit(allocator);
+                allocator.free(slice);
             }
             for (json_chunks, 0..) |json_chunk, i| {
-                chunks[i] = try Chunk.fromJson(allocator, json_chunk, json_layer.compression orelse .none);
+                slice[i] = try Chunk.fromJson(allocator, json_chunk, json_layer.compression orelse .none);
                 initialized += 1;
             }
-            layer.chunks = chunks;
+            chunks = slice;
         }
-        return layer;
+        return .{
+            .data = data,
+            .chunks = chunks,
+        };
     }
 
     pub fn deinit(self: *TileLayer, allocator: Allocator) void {
@@ -230,38 +242,38 @@ pub const TileLayer = struct {
             }
             allocator.free(chunks);
         }
-        self.data.deinit(allocator);
+        if (self.data.len > 0) allocator.free(self.data);
     }
 };
 
 pub const ObjectGroup = struct {
-    objects: std.ArrayList(Object),
+    objects: []Object,
 
-    pub fn fromJson(io: Io, dir: Io.Dir, allocator: Allocator, json_layer: Layer.JsonLayer) !ObjectGroup {
-        var object_group: ObjectGroup = .{
-            .objects = .empty,
-        };
-        errdefer object_group.deinit(allocator);
-        if (json_layer.objects) |json_objects| {
-            for (json_objects) |json_object| {
-                var object = try Object.fromJson(io, dir, allocator, json_object);
-                errdefer object.deinit(allocator);
-                try object_group.objects.append(allocator, object);
-            }
+    pub fn fromJson(io: Io, dir: Io.Dir, allocator: Allocator, json_layer: Layer.JsonLayer) Layer.LoadError!ObjectGroup {
+        const json_objects = json_layer.objects orelse return .{ .objects = &.{} };
+        const objects = try allocator.alloc(Object, json_objects.len);
+        var initialized: usize = 0;
+        errdefer {
+            for (objects[0..initialized]) |*object| object.deinit(allocator);
+            allocator.free(objects);
+        }
+        for (json_objects, 0..) |json_object, i| {
+            objects[i] = try Object.fromJson(io, dir, allocator, json_object);
+            initialized += 1;
         }
 
-        return object_group;
+        return .{ .objects = objects };
     }
 
     pub fn deinit(self: *ObjectGroup, allocator: Allocator) void {
-        for (self.objects.items) |*object| {
+        for (self.objects) |*object| {
             object.deinit(allocator);
         }
-        self.objects.deinit(allocator);
+        if (self.objects.len > 0) allocator.free(self.objects);
     }
 
-    pub fn getByClass(self: ObjectGroup, class: []const u8) ?Object {
-        for (self.objects.items) |object| {
+    pub fn getByClass(self: *const ObjectGroup, class: []const u8) ?*const Object {
+        for (self.objects) |*object| {
             if (object.class) |object_class| {
                 if (std.mem.eql(u8, object_class, class)) {
                     return object;
@@ -271,8 +283,8 @@ pub const ObjectGroup = struct {
         return null;
     }
 
-    pub fn get(self: ObjectGroup, name: []const u8) ?Object {
-        for (self.objects.items) |object| {
+    pub fn get(self: *const ObjectGroup, name: []const u8) ?*const Object {
+        for (self.objects) |*object| {
             if (std.mem.eql(u8, object.name, name)) {
                 return object;
             }
@@ -301,35 +313,28 @@ pub const ImageLayer = struct {
 };
 
 pub const Group = struct {
-    layers: std.StringHashMapUnmanaged(Layer),
+    layers: []Layer,
 
-    pub fn fromJson(io: Io, dir: Io.Dir, allocator: Allocator, json_layer: Layer.JsonLayer) anyerror!Group {
-        var layers: std.StringHashMapUnmanaged(Layer) = .empty;
+    pub fn fromJson(io: Io, dir: Io.Dir, allocator: Allocator, json_layer: Layer.JsonLayer) Layer.LoadError!Group {
+        const json_layers = json_layer.layers orelse return .{ .layers = &.{} };
+        const layers = try allocator.alloc(Layer, json_layers.len);
+        var initialized: usize = 0;
         errdefer {
-            var it = layers.valueIterator();
-            while (it.next()) |l| l.deinit(allocator);
-            layers.deinit(allocator);
+            for (layers[0..initialized]) |*l| l.deinit(allocator);
+            allocator.free(layers);
         }
-        if (json_layer.layers) |json_layers| {
-            for (json_layers) |sub_layer| {
-                var l = try Layer.fromJson(io, dir, allocator, sub_layer);
-                errdefer l.deinit(allocator);
-                if (layers.fetchRemove(l.name)) |old| {
-                    var old_layer = old.value;
-                    old_layer.deinit(allocator);
-                }
-                try layers.put(allocator, l.name, l);
-            }
+        for (json_layers, 0..) |sub_layer, i| {
+            layers[i] = try Layer.fromJson(io, dir, allocator, sub_layer);
+            initialized += 1;
         }
         return .{ .layers = layers };
     }
 
     pub fn deinit(self: *Group, allocator: Allocator) void {
-        var it = self.layers.valueIterator();
-        while (it.next()) |l| {
-            l.*.deinit(allocator);
+        for (self.layers) |*l| {
+            l.deinit(allocator);
         }
-        self.layers.deinit(allocator);
+        if (self.layers.len > 0) allocator.free(self.layers);
     }
 };
 
@@ -339,7 +344,7 @@ pub const LayerContent = union(enum) {
     image_layer: ImageLayer,
     group: Group,
 
-    pub fn fromJson(io: Io, dir: Io.Dir, allocator: Allocator, json_layer: Layer.JsonLayer) !LayerContent {
+    pub fn fromJson(io: Io, dir: Io.Dir, allocator: Allocator, json_layer: Layer.JsonLayer) Layer.LoadError!LayerContent {
         return switch (json_layer.type) {
             .tilelayer => .{ .tile_layer = try TileLayer.fromJson(allocator, json_layer) },
             .objectgroup => .{ .object_group = try ObjectGroup.fromJson(io, dir, allocator, json_layer) },

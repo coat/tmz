@@ -19,27 +19,27 @@ test "object layer" {
     var layer = try Layer.fromJson(std.testing.io, .cwd(), allocator, json_layer);
     defer layer.deinit(allocator);
 
-    const object_group = layer.content.object_group;
+    const object_group = &layer.content.object_group;
 
-    try expectEqual(5, object_group.objects.items.len);
+    try expectEqual(5, object_group.objects.len);
 
-    const text_obj = object_group.objects.items[0];
+    const text_obj = object_group.objects[0];
     try expectEqual(.text, text_obj.type);
     try expectEqualStrings("Hello World", text_obj.text.?.text);
     const obj_prop = text_obj.properties.get("obj_prop").?;
     try expectEqualStrings("obj_value", obj_prop.value.string);
 
-    const tile_obj = object_group.objects.items[1];
+    const tile_obj = object_group.objects[1];
     try expectEqual(.tile, tile_obj.type);
 
-    const ellipse_obj = object_group.objects.items[2];
+    const ellipse_obj = object_group.objects[2];
     try expectEqual(.ellipse, ellipse_obj.type);
 
-    const polygon_obj = object_group.objects.items[3];
+    const polygon_obj = object_group.objects[3];
     try expectEqual(.polygon, polygon_obj.type);
     try expectEqual(3, polygon_obj.polygon.?.len);
 
-    const polyline_obj = object_group.objects.items[4];
+    const polyline_obj = object_group.objects[4];
     try expectEqual(.polyline, polyline_obj.type);
     try expectEqual(2, polyline_obj.polyline.?.len);
 

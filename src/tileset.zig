@@ -3,14 +3,20 @@ pub const Tileset = struct {
     tilecount: u32,
     tile_width: u32,
     tile_height: u32,
-    first_gid: u32,
 
     image: ?[]const u8 = null,
 
     tiles: std.AutoHashMapUnmanaged(u32, Tile),
     properties: std.StringHashMapUnmanaged(Property),
 
-    pub fn initFromSlice(io: Io, dir: Io.Dir, allocator: Allocator, json: []const u8) !Tileset {
+    pub const LoadError = Allocator.Error ||
+        Io.Dir.ReadFileAllocError ||
+        Io.Dir.OpenError ||
+        std.json.ParseError(std.json.Scanner) ||
+        std.json.ParseFromValueError ||
+        error{MissingField};
+
+    pub fn initFromSlice(io: Io, dir: Io.Dir, allocator: Allocator, json: []const u8) LoadError!Tileset {
         var arena_state = std.heap.ArenaAllocator.init(allocator);
         defer arena_state.deinit();
         const arena = arena_state.allocator();
@@ -32,12 +38,9 @@ pub const Tileset = struct {
         return try fromJson(io, dir, allocator, json_tileset);
     }
 
-    pub fn fromJson(io: Io, dir: Io.Dir, allocator: Allocator, json_tileset: JsonTileset) !Tileset {
+    pub fn fromJson(io: Io, dir: Io.Dir, allocator: Allocator, json_tileset: JsonTileset) LoadError!Tileset {
         if (json_tileset.source) |source| {
-            var source_tileset = try initFromFile(io, dir, allocator, source);
-            source_tileset.first_gid = json_tileset.firstgid orelse 1;
-
-            return source_tileset;
+            return initFromFile(io, dir, allocator, source);
         }
 
         var tileset: Tileset = .{
@@ -45,7 +48,6 @@ pub const Tileset = struct {
             .tilecount = json_tileset.tilecount orelse 0,
             .tile_width = json_tileset.tilewidth orelse 0,
             .tile_height = json_tileset.tileheight orelse 0,
-            .first_gid = json_tileset.firstgid orelse 1,
 
             .image = if (json_tileset.image) |image| try allocator.dupe(u8, image) else null,
 
@@ -115,7 +117,7 @@ pub const Tileset = struct {
 
     /// Loads a `.tsj` tileset from `path` inside `dir`, resolving any nested
     /// `source` tileset relative to this file's directory.
-    pub fn initFromFile(io: Io, dir: Io.Dir, allocator: Allocator, path: []const u8) anyerror!Tileset {
+    pub fn initFromFile(io: Io, dir: Io.Dir, allocator: Allocator, path: []const u8) LoadError!Tileset {
         const json = try tmz.readFileAlloc(io, dir, path, allocator);
         defer allocator.free(json);
 
