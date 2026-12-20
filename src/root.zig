@@ -1,8 +1,11 @@
 pub const Map = @import("Map.zig");
 pub const Layer = layer.Layer;
-pub const Object = @import("object.zig").Object;
+pub const Object = object.Object;
+pub const Point = object.Point;
+pub const Text = object.Text;
 pub const Tileset = tileset.Tileset;
 pub const Tile = tileset.Tile;
+pub const Frame = tileset.Frame;
 pub const Property = @import("Property.zig");
 
 pub const Color = extern struct {
@@ -74,7 +77,12 @@ test "Color is parsed from string" {
 }
 
 pub const layer = @import("layer.zig");
+pub const object = @import("object.zig");
 pub const tileset = @import("tileset.zig");
+
+test {
+    std.testing.refAllDecls(@This());
+}
 
 /// Default maximum size for JSON files read via `std.Io.Dir`.
 pub const default_max_file_bytes: Io.Limit = .limited(64 * 1024 * 1024);

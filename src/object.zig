@@ -10,6 +10,7 @@ pub const Object = struct {
     properties: std.StringHashMapUnmanaged(Property),
     rotation: f32,
     template: ?[]const u8 = null,
+    template_tileset: ?*tmz.Map.TilesetRef = null,
     text: ?Text = null,
     class: ?[]const u8 = null,
     visible: bool,
@@ -29,24 +30,55 @@ pub const Object = struct {
         text,
     };
 
-    pub fn fromJson(io: Io, dir: Io.Dir, allocator: Allocator, json_obj: JsonObject) !Object {
+    pub fn fromJson(io: Io, dir: Io.Dir, allocator: Allocator, json_obj: JsonObject) tmz.Layer.LoadError!Object {
         var properties: std.StringHashMapUnmanaged(Property) = .empty;
         errdefer {
             var it = properties.valueIterator();
             while (it.next()) |prop| prop.deinit(allocator);
             properties.deinit(allocator);
         }
+
+        // Kept at function scope so slices borrowed from the template JSON
+        // via `applyTemplate` remain valid until duped into `allocator` below.
+        var template_arena = std.heap.ArenaAllocator.init(allocator);
+        defer template_arena.deinit();
+
+        var template_tileset: ?*tmz.Map.TilesetRef = null;
+        errdefer if (template_tileset) |ts| {
+            ts.deinit(allocator);
+            allocator.destroy(ts);
+        };
+
         var json_object = json_obj;
 
         if (json_object.template) |template| {
-            var arena = std.heap.ArenaAllocator.init(allocator);
-            defer arena.deinit();
-            const arena_allocator = arena.allocator();
+            const arena_allocator = template_arena.allocator();
 
             const json = try tmz.readFileAlloc(io, dir, template, arena_allocator);
 
             const parsed_value = try std.json.parseFromSliceLeaky(std.json.Value, arena_allocator, json, .{ .ignore_unknown_fields = true });
             const json_template = try std.json.parseFromValueLeaky(JsonObject.Template, arena_allocator, parsed_value, .{ .ignore_unknown_fields = true });
+
+            if (json_template.tileset) |json_tileset| {
+                const ts = try allocator.create(tmz.Map.TilesetRef);
+                errdefer allocator.destroy(ts);
+
+                const ts_source = if (json_tileset.source) |s| try allocator.dupe(u8, s) else null;
+                errdefer if (ts_source) |s| allocator.free(s);
+
+                const loaded_tileset = if (Io.Dir.path.dirname(template)) |dirname| blk: {
+                    var template_dir = try dir.openDir(io, dirname, .{});
+                    defer template_dir.close(io);
+                    break :blk try tmz.Tileset.fromJson(io, template_dir, allocator, json_tileset);
+                } else try tmz.Tileset.fromJson(io, dir, allocator, json_tileset);
+
+                ts.* = .{
+                    .first_gid = json_tileset.firstgid orelse 1,
+                    .source = ts_source,
+                    .tileset = loaded_tileset,
+                };
+                template_tileset = ts;
+            }
 
             const json_template_object = json_template.object;
 
@@ -79,7 +111,7 @@ pub const Object = struct {
         const name = try allocator.dupe(u8, json_object.name orelse "");
         errdefer allocator.free(name);
 
-        const class = if (json_object.type) |c| try allocator.dupe(u8, c) else null;
+        const class = if (json_object.class orelse json_object.type) |c| try allocator.dupe(u8, c) else null;
         errdefer if (class) |c| allocator.free(c);
 
         const template_path = if (json_object.template) |t| try allocator.dupe(u8, t) else null;
@@ -103,6 +135,7 @@ pub const Object = struct {
             .polygon = polygon,
             .polyline = polyline,
             .template = template_path,
+            .template_tileset = template_tileset,
             .text = text,
             .class = class,
             .rotation = json_object.rotation orelse 0,
@@ -130,6 +163,10 @@ pub const Object = struct {
         allocator.free(self.name);
         if (self.class) |class| allocator.free(class);
         if (self.template) |t| allocator.free(t);
+        if (self.template_tileset) |ts| {
+            ts.deinit(allocator);
+            allocator.destroy(ts);
+        }
         if (self.polygon) |pts| allocator.free(pts);
         if (self.polyline) |pts| allocator.free(pts);
         if (self.text) |*t| t.deinit(allocator);
@@ -144,9 +181,11 @@ pub const Object = struct {
     pub const JsonObject = struct {
         pub const Template = struct {
             object: JsonObject,
+            tileset: ?tmz.Tileset.JsonTileset = null,
             type: ?[]const u8 = null,
         };
 
+        class: ?[]const u8 = null,
         ellipse: ?bool = null,
         gid: ?u32 = null,
         height: ?f32 = null,
@@ -167,6 +206,7 @@ pub const Object = struct {
         y: ?f32 = null,
 
         pub fn applyTemplate(self: *JsonObject, template: JsonObject) void {
+            self.class = self.class orelse template.class;
             self.ellipse = self.ellipse orelse template.ellipse;
             self.id = self.id orelse template.id;
             self.gid = self.gid orelse template.gid;
@@ -193,36 +233,61 @@ pub const Point = struct {
 
 /// https://doc.mapeditor.org/en/stable/reference/json-map-format/#text
 pub const Text = struct {
-    bold: ?bool = null,
-    color: ?[]const u8 = null,
-    fontfamily: []const u8 = "sans-serif",
-    halign: enum { center, right, justify, left } = .left,
+    bold: bool = false,
+    color: ?Color = null,
+    font_family: []const u8 = "sans-serif",
+    halign: HAlign = .left,
     italic: bool = false,
     kerning: bool = true,
-    pixelsize: u32 = 16,
+    pixel_size: u32 = 16,
     strikeout: bool = false,
     text: []const u8,
     underline: bool = false,
-    valign: enum { center, bottom, top } = .top,
+    valign: VAlign = .top,
     wrap: bool = false,
 
-    pub fn dupe(allocator: Allocator, src: Text) !Text {
-        const color = if (src.color) |c| try allocator.dupe(u8, c) else null;
-        errdefer if (color) |c| allocator.free(c);
+    pub const HAlign = enum { center, right, justify, left };
+    pub const VAlign = enum { center, bottom, top };
 
-        const fontfamily = try allocator.dupe(u8, src.fontfamily);
-        errdefer allocator.free(fontfamily);
+    pub fn jsonParseFromValue(allocator: Allocator, source: std.json.Value, options: std.json.ParseOptions) std.json.ParseFromValueError!Text {
+        if (source != .object) return error.UnexpectedToken;
+        const obj = source.object;
+
+        const color: ?Color = if (obj.get("color")) |c| blk: {
+            if (c == .string and c.string.len == 0) break :blk null;
+            break :blk try Color.jsonParseFromValue(allocator, c, options);
+        } else null;
+
+        return .{
+            .bold = if (obj.get("bold")) |v| try innerParseFromValue(bool, allocator, v, options) else false,
+            .color = color,
+            .font_family = if (obj.get("fontfamily")) |v| try innerParseFromValue([]const u8, allocator, v, options) else "sans-serif",
+            .halign = if (obj.get("halign")) |v| try innerParseFromValue(HAlign, allocator, v, options) else .left,
+            .italic = if (obj.get("italic")) |v| try innerParseFromValue(bool, allocator, v, options) else false,
+            .kerning = if (obj.get("kerning")) |v| try innerParseFromValue(bool, allocator, v, options) else true,
+            .pixel_size = if (obj.get("pixelsize")) |v| try innerParseFromValue(u32, allocator, v, options) else 16,
+            .strikeout = if (obj.get("strikeout")) |v| try innerParseFromValue(bool, allocator, v, options) else false,
+            .text = if (obj.get("text")) |v| try innerParseFromValue([]const u8, allocator, v, options) else "",
+            .underline = if (obj.get("underline")) |v| try innerParseFromValue(bool, allocator, v, options) else false,
+            .valign = if (obj.get("valign")) |v| try innerParseFromValue(VAlign, allocator, v, options) else .top,
+            .wrap = if (obj.get("wrap")) |v| try innerParseFromValue(bool, allocator, v, options) else false,
+        };
+    }
+
+    pub fn dupe(allocator: Allocator, src: Text) !Text {
+        const font_family = try allocator.dupe(u8, src.font_family);
+        errdefer allocator.free(font_family);
 
         const text = try allocator.dupe(u8, src.text);
 
         return .{
             .bold = src.bold,
-            .color = color,
-            .fontfamily = fontfamily,
+            .color = src.color,
+            .font_family = font_family,
             .halign = src.halign,
             .italic = src.italic,
             .kerning = src.kerning,
-            .pixelsize = src.pixelsize,
+            .pixel_size = src.pixel_size,
             .strikeout = src.strikeout,
             .text = text,
             .underline = src.underline,
@@ -232,15 +297,16 @@ pub const Text = struct {
     }
 
     pub fn deinit(self: *Text, allocator: Allocator) void {
-        if (self.color) |c| allocator.free(c);
-        allocator.free(self.fontfamily);
+        allocator.free(self.font_family);
         allocator.free(self.text);
     }
 };
 
 const tmz = @import("root.zig");
+const Color = tmz.Color;
 const Property = tmz.Property;
 
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const innerParseFromValue = std.json.innerParseFromValue;

@@ -74,6 +74,148 @@ test "object with ellipse: false is treated as rectangle" {
     try expectEqual(.rectangle, obj.type);
 }
 
+test "object template inherits string, polygon, and text fields without UAF" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "sign.tj",
+        .data =
+        \\{
+        \\  "type": "template",
+        \\  "object": {
+        \\    "name": "inherited_sign",
+        \\    "type": "signpost",
+        \\    "width": 64,
+        \\    "height": 32,
+        \\    "text": {
+        \\      "text": "Beware of dragons",
+        \\      "bold": true,
+        \\      "color": "#ff336699",
+        \\      "fontfamily": "monospace",
+        \\      "pixelsize": 20,
+        \\      "halign": "center",
+        \\      "valign": "bottom"
+        \\    }
+        \\  }
+        \\}
+        ,
+    });
+
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "poly.tj",
+        .data =
+        \\{
+        \\  "type": "template",
+        \\  "object": {
+        \\    "name": "inherited_poly",
+        \\    "class": "hazard",
+        \\    "polygon": [{"x": 0, "y": 0}, {"x": 10, "y": 0}, {"x": 5, "y": 10}]
+        \\  }
+        \\}
+        ,
+    });
+
+    const map_json =
+        \\{
+        \\  "height": 1, "width": 1, "tileheight": 16, "tilewidth": 16,
+        \\  "orientation": "orthogonal",
+        \\  "layers": [
+        \\    {
+        \\      "id": 1, "name": "objs", "type": "objectgroup",
+        \\      "objects": [
+        \\        {"id": 1, "template": "sign.tj", "x": 10, "y": 20},
+        \\        {"id": 2, "template": "poly.tj", "x": 30, "y": 40}
+        \\      ]
+        \\    }
+        \\  ]
+        \\}
+    ;
+
+    var map = try Map.initFromSlice(io, tmp.dir, allocator, map_json);
+    defer map.deinit(allocator);
+
+    const sign = map.findObject("inherited_sign").?;
+    try expectEqualStrings("inherited_sign", sign.name);
+    try expectEqualStrings("signpost", sign.class.?);
+    try expectEqual(.text, sign.type);
+    const t = sign.text.?;
+    try expectEqualStrings("Beware of dragons", t.text);
+    try expectEqual(true, t.bold);
+    try expectEqual(tmz.Color{ .a = 0xff, .r = 0x33, .g = 0x66, .b = 0x99 }, t.color.?);
+    try expectEqualStrings("monospace", t.font_family);
+    try expectEqual(@as(u32, 20), t.pixel_size);
+    try expectEqual(tmz.Text.HAlign.center, t.halign);
+    try expectEqual(tmz.Text.VAlign.bottom, t.valign);
+
+    const poly = map.findObject("inherited_poly").?;
+    try expectEqualStrings("inherited_poly", poly.name);
+    try expectEqualStrings("hazard", poly.class.?);
+    try expectEqual(.polygon, poly.type);
+    try expectEqual(@as(usize, 3), poly.polygon.?.len);
+    try expectEqual(@as(f32, 10), poly.polygon.?[1].x);
+}
+
+test "tile object template loads template-local tileset relative to template directory" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+
+    try tmp.dir.createDirPath(io, "templates/tilesets");
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "templates/tilesets/coin.tsj",
+        .data =
+        \\{
+        \\  "name": "coin_sheet",
+        \\  "columns": 2, "tilecount": 2,
+        \\  "tilewidth": 16, "tileheight": 16,
+        \\  "image": "coin.png"
+        \\}
+        ,
+    });
+    try tmp.dir.writeFile(io, .{
+        .sub_path = "templates/coin.tj",
+        .data =
+        \\{
+        \\  "type": "template",
+        \\  "tileset": {"firstgid": 1, "source": "tilesets/coin.tsj"},
+        \\  "object": {"name": "coin", "gid": 2, "width": 16, "height": 16}
+        \\}
+        ,
+    });
+
+    const map_json =
+        \\{
+        \\  "height": 1, "width": 1, "tileheight": 16, "tilewidth": 16,
+        \\  "orientation": "orthogonal",
+        \\  "layers": [
+        \\    {
+        \\      "id": 1, "name": "objs", "type": "objectgroup",
+        \\      "objects": [{"id": 1, "template": "templates/coin.tj", "x": 8, "y": 8}]
+        \\    }
+        \\  ]
+        \\}
+    ;
+
+    var map = try Map.initFromSlice(io, tmp.dir, allocator, map_json);
+    defer map.deinit(allocator);
+
+    const coin = map.findObject("coin").?;
+    try expectEqual(.tile, coin.type);
+    try expectEqual(@as(?u32, 2), coin.gid);
+    const ts_ref = coin.template_tileset.?;
+    try expectEqual(@as(u32, 1), ts_ref.first_gid);
+    try expectEqualStrings("tilesets/coin.tsj", ts_ref.source.?);
+    try expectEqualStrings("coin_sheet", ts_ref.tileset.name);
+    try expectEqualStrings("coin.png", ts_ref.tileset.image.?);
+    try expectEqual(@as(u32, 16), ts_ref.tileset.tiles.get(1).?.x);
+}
+
 const tmz = @import("tmz");
 const Map = tmz.Map;
 const openTestDir = @import("tests.zig").openTestDir;
