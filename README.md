@@ -55,7 +55,7 @@ if (object) |player| {
 
 const ground_layer = map.findLayer("ground");
 if (ground_layer) |layer| {
-  for (layer.content.tile_layer.data.items) |gid| {
+  for (layer.content.tile_layer.data) |gid| {
     const result = map.getTile(gid);
     if (result) |r| {
       drawTile(r.tileset.image, r.tile.x, r.tile.y);
